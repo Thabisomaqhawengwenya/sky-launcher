@@ -28,6 +28,8 @@ export function GameFormModal({
   const [uri, setUri] = useState('')
   const [argsText, setArgsText] = useState('')
   const [savePath, setSavePath] = useState<string | null>(null)
+  const [notes, setNotes] = useState(initialGame?.notes ?? '')
+  const [tagsText, setTagsText] = useState(initialGame?.tags?.join(', ') ?? '')
   const [coverPath, setCoverPath] = useState<string | null>(null)
   const [color, setColor] = useState(initialGame?.color ?? '#2f6bff')
   const [saving, setSaving] = useState(false)
@@ -65,7 +67,7 @@ export function GameFormModal({
       setError('Folder picker requires the Electron desktop window.')
       return
     }
-    const picked = await window.api.pickFolder()
+    const picked = await (window.api.pickSaveFolder?.() ?? window.api.pickFolder())
     if (picked) {
       setSavePath(picked)
       setError('')
@@ -81,6 +83,11 @@ export function GameFormModal({
 
     const trimmedName = name.trim()
     const trimmedUri = uri.trim()
+    const trimmedNotes = notes.trim()
+    const parsedTags = tagsText
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean)
 
     if (!trimmedName) {
       setError('Enter a game title.')
@@ -103,6 +110,8 @@ export function GameFormModal({
               ...(trimmedUri ? { uri: trimmedUri } : {}),
               ...(parsedArgs.length > 0 ? { args: parsedArgs } : {}),
               ...(savePath ? { savePath } : {}),
+              ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+              ...(parsedTags.length > 0 ? { tags: parsedTags } : {}),
               ...(coverPath ? { cover: coverPath } : {}),
               color
             })
@@ -112,6 +121,8 @@ export function GameFormModal({
               ...(trimmedUri ? { uri: trimmedUri } : {}),
               ...(parsedArgs.length > 0 ? { args: parsedArgs } : {}),
               ...(savePath ? { savePath } : {}),
+              notes: trimmedNotes,
+              tags: parsedTags,
               ...(coverPath ? { cover: coverPath } : {}),
               color
             })
@@ -274,6 +285,29 @@ export function GameFormModal({
                 </button>
               </div>
             </div>
+
+            <label className="sheet-row">
+              <span className="sheet-label">Tags (comma-separated, optional)</span>
+              <input
+                type="text"
+                className="sheet-input"
+                value={tagsText}
+                onChange={(e) => setTagsText(e.target.value)}
+                placeholder="e.g. RPG, Co-op, Offline"
+              />
+            </label>
+
+            <label className="sheet-row">
+              <span className="sheet-label">Notes (optional, max 500 chars)</span>
+              <textarea
+                className="sheet-input sheet-textarea"
+                rows={2}
+                maxLength={500}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Mod notes, controller tips, or launch reminders"
+              />
+            </label>
 
             <div className="sheet-row">
               <span className="sheet-label">Accent</span>

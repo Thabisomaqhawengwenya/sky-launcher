@@ -97,6 +97,21 @@ const api = {
     const handler = (_e: Electron.IpcRendererEvent, id: string): void => cb(id)
     ipcRenderer.on('game:crashed', handler)
     return () => ipcRenderer.removeListener('game:crashed', handler)
+  },
+
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+
+  onUpdateAvailable: (cb: (info: { version: string }) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, info: { version: string }): void => cb(info)
+    ipcRenderer.on('update:available', handler)
+    return () => ipcRenderer.removeListener('update:available', handler)
+  },
+
+  onUpdateDownloaded: (cb: (info: { version: string }) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, info: { version: string }): void => cb(info)
+    ipcRenderer.on('update:downloaded', handler)
+    return () => ipcRenderer.removeListener('update:downloaded', handler)
   }
 }
 

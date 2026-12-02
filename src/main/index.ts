@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, ipcMain, dialog, net, screen } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog, net, screen, nativeImage } from 'electron'
 import { join, dirname, extname, isAbsolute, basename } from 'path'
 import { spawn, execFile, type ChildProcess } from 'child_process'
 import {
@@ -11,6 +11,7 @@ import {
   watch
 } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { autoUpdater } from 'electron-updater'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -151,6 +152,49 @@ const LAUNCHER_EXE_BLOCKLIST = new Set([
   'creativeengine.exe'
 ])
 
+const NON_GAME_EXE_RE =
+  /(?:unins\d*|setup|install|redist|vcredist|directx|dxsetup|dotnet|prereq|crash(?:handler|pad|report)|unitycrashhandler|unrealcefsubprocess|cefprocess|webview|updater?|helper|benchmark|config(?:urator)?|tool|diagnos)/i
+
+function stripBom(raw: string): string {
+  return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
+}
+
+const LOCAL_ART_BASES = ['cover', 'poster', 'folder', 'boxart', 'keyart']
+const LOCAL_ART_EXTS = ['.png', '.jpg', '.jpeg', '.webp']
+
+function findLocalFolderArt(exe: string | undefined): string | undefined {
+  if (!exe || !isAbsolute(exe)) return undefined
+  const dir = dirname(exe)
+  const exeBase = basename(exe, extname(exe))
+  const dirs = [dir]
+  const parent = dirname(dir)
+  if (parent && parent !== dir && dirname(parent) !== parent) dirs.push(parent)
+
+  const names = [...LOCAL_ART_BASES, exeBase]
+  for (const d of dirs) {
+    for (const base of names) {
+      for (const ext of LOCAL_ART_EXTS) {
+        const candidate = join(d, `${base}${ext}`)
+        const data = toDataUrl(candidate)
+        if (data) return data
+      }
+      const ico = join(d, `${base}.ico`)
+      if (existsSync(ico)) {
+        try {
+          const img = nativeImage.createFromPath(ico)
+          if (!img.isEmpty()) {
+            const { width, height } = img.getSize()
+            if (width >= 64 && height >= 64) return img.toDataURL()
+          }
+        } catch {
+          // ignore unreadable .ico
+        }
+      }
+    }
+  }
+  return undefined
+}
+
 const SAMPLE: Game[] = [
   {
     id: 'notepad',
@@ -205,7 +249,7 @@ function savesDir(): string {
 function loadSettings(): Settings {
   try {
     if (!existsSync(settingsFile())) return {}
-    const raw: unknown = JSON.parse(readFileSync(settingsFile(), 'utf-8'))
+    const raw: unknown = JSON.parse(stripBom(readFileSync(settingsFile(), 'utf-8')))
     if (typeof raw !== 'object' || raw === null) return {}
     const s = raw as Record<string, unknown>
     const out: Settings = {}
@@ -248,7 +292,7 @@ function saveSettings(patch: Partial<Settings>): void {
 function loadPlaytime(): PlaytimeMap {
   try {
     if (!existsSync(playtimeFile())) return {}
-    const raw: unknown = JSON.parse(readFileSync(playtimeFile(), 'utf-8'))
+    const raw: unknown = JSON.parse(stripBom(readFileSync(playtimeFile(), 'utf-8')))
     return typeof raw === 'object' && raw !== null ? (raw as PlaytimeMap) : {}
   } catch {
     return {}
@@ -409,7 +453,7 @@ function loadGames(): LoadResult {
 
   let raw: unknown
   try {
-    raw = JSON.parse(readFileSync(file, 'utf-8'))
+    raw = JSON.parse(stripBom(readFileSync(file, 'utf-8')))
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     return {
@@ -545,6 +589,7 @@ async function toEntry(g: Game): Promise<GameEntry> {
   const cover: string | undefined =
     toDataUrl(g.cover) ??
     toDataUrl(cached.cover) ??
+    findLocalFolderArt(g.exe) ??
     (g.exe ? await exeIconDataUrl(g.exe) : undefined)
   const hero: string | undefined = toDataUrl(cached.hero)
 
@@ -1115,7 +1160,8 @@ function scanFolder(folderPath: string, depth = 3): Omit<ScanCandidate, 'already
           walk(full, remaining - 1)
         } else if (
           extname(entry).toLowerCase() === '.exe' &&
-          !LAUNCHER_EXE_BLOCKLIST.has(entry.toLowerCase())
+          !LAUNCHER_EXE_BLOCKLIST.has(entry.toLowerCase()) &&
+          !NON_GAME_EXE_RE.test(basename(entry, '.exe'))
         ) {
           candidates.push({ name: basename(entry, '.exe'), exe: full, source: 'folder' })
         }
@@ -1199,7 +1245,27 @@ function createWindow(): void {
     hidePillWindow()
   })
 
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    const allowed =
+      url.startsWith('https://sky-launcher-q847.firebaseapp.com/') ||
+      url.startsWith('https://accounts.google.com/')
+    if (allowed) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 640,
+          autoHideMenuBar: true,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true
+          }
+        }
+      }
+    }
+    return { action: 'deny' }
+  })
   win.webContents.on('before-input-event', (_e, input) => {
     if (input.type === 'keyDown' && input.key === 'F11') win.setFullScreen(!win.isFullScreen())
   })
@@ -1210,7 +1276,12 @@ function createWindow(): void {
     win.loadFile(join(__dirname, '../renderer/index.html'))
   }
 
-  win.webContents.once('did-finish-load', () => startGamesFileWatcher(win))
+  win.webContents.once('did-finish-load', () => {
+    startGamesFileWatcher(win)
+    if (!is.dev) {
+      autoUpdater.checkForUpdates().catch(() => {})
+    }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -1860,6 +1931,45 @@ app.whenReady().then(() => {
       }
     }
   )
+
+  autoUpdater.autoDownload = true
+  autoUpdater.autoInstallOnAppQuit = true
+
+  const broadcastUpdate = (channel: string, version: string): void => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send(channel, { version })
+    }
+  }
+
+  autoUpdater.on('update-available', (info) => {
+    broadcastUpdate('update:available', info.version)
+  })
+
+  autoUpdater.on('update-downloaded', (info) => {
+    broadcastUpdate('update:downloaded', info.version)
+  })
+
+  autoUpdater.on('error', (err) => {
+    console.warn('[autoUpdater]', err instanceof Error ? err.message : String(err))
+  })
+
+  ipcMain.handle('update:check', async () => {
+    if (is.dev) {
+      return { ok: false, error: 'Update checks are disabled in development mode.' }
+    }
+    try {
+      const res = await autoUpdater.checkForUpdates()
+      return { ok: true, version: res?.updateInfo?.version }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle('update:install', () => {
+    if (is.dev) return { ok: false, error: 'Cannot install updates in development mode.' }
+    autoUpdater.quitAndInstall()
+    return { ok: true }
+  })
 
   createWindow()
   app.on('activate', () => {

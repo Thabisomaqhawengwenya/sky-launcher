@@ -1,8 +1,8 @@
 /**
  * Firebase configuration and initialisation.
  *
- * Project: Sky Launcher (sky-launcher-app)
- * Console: https://console.firebase.google.com/project/sky-launcher-app/overview
+ * Project: Sky Launcher (sky-launcher-q847)
+ * Console: https://console.firebase.google.com/project/sky-launcher-q847/overview
  *
  * Before using auth or Firestore:
  *  1. Open the Firebase Console link above.
@@ -42,12 +42,12 @@ import { getAuth, type Auth } from 'firebase/auth'
 import { getFirestore, type Firestore } from 'firebase/firestore'
 
 export const firebaseConfig = {
-  apiKey: 'AIzaSyBQ5_oQ4TE7LAVv3QTlpF-yvY811XNtn80',
-  authDomain: 'sky-launcher-app.firebaseapp.com',
-  projectId: 'sky-launcher-app',
-  storageBucket: 'sky-launcher-app.firebasestorage.app',
-  messagingSenderId: '415018588984',
-  appId: '1:415018588984:web:b8ca7a7b43c3efb27abfcd'
+  apiKey: 'AIzaSyC28O6WNQm4NzUZwuk-wqamax9UL8otY2c',
+  authDomain: 'sky-launcher-q847.firebaseapp.com',
+  projectId: 'sky-launcher-q847',
+  storageBucket: 'sky-launcher-q847.firebasestorage.app',
+  messagingSenderId: '94524002421',
+  appId: '1:94524002421:web:306b8fb8f59f83b88ca83c'
 }
 
 // Avoid re-initialising if HMR causes this module to run twice.

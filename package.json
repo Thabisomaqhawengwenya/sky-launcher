@@ -4,7 +4,7 @@
   "description": "Console-style game launcher for Windows — PS5/Xbox-style UI for your PC games.",
   "main": "./out/main/index.js",
   "author": "Maqhawe T Ngwenya",
-  "homepage": "https://github.com/maqhawe/sky-launcher",
+  "homepage": "https://github.com/Thabisomaqhawengwenya/sky-launcher",
   "scripts": {
     "format": "prettier --write .",
     "lint": "eslint --cache .",

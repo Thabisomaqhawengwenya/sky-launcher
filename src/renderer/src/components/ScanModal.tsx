@@ -44,7 +44,8 @@ export function ScanModal({
     setCandidates(filtered)
     const nextSelected = new Set<number>()
     filtered.forEach((item, idx) => {
-      if (!existingSet.has(item.name.trim().toLowerCase())) {
+      const already = item.alreadyInLibrary ?? existingSet.has(item.name.trim().toLowerCase())
+      if (!already) {
         nextSelected.add(idx)
       }
     })
@@ -122,12 +123,7 @@ export function ScanModal({
       return
     }
     try {
-      const art = await window.api.fetchArtAll()
-      if (art.ok && art.queued > 0) {
-        setTimeout(() => {
-          void onImported()
-        }, 3000)
-      }
+      await window.api.fetchArtAll()
     } catch {
       // Ignore art fetch errors when no API key is configured
     }
@@ -205,7 +201,8 @@ export function ScanModal({
             <ul className="candidate-list">
               {candidates.map((item, idx) => {
                 const isChecked = selected.has(idx)
-                const alreadyInLibrary = existingSet.has(item.name.trim().toLowerCase())
+                const alreadyInLibrary =
+                  item.alreadyInLibrary ?? existingSet.has(item.name.trim().toLowerCase())
                 return (
                   <li key={`${item.source}-${item.name}-${idx}`}>
                     <label className={`candidate-row ${isChecked ? 'checked' : ''}`}>

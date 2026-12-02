@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { onAuthStateChanged } from 'firebase/auth'
-import { auth } from '@lib/firebase'
-import type { AuthUser, GameEntry, LibraryStatus, PlaytimeMap } from '../../preload/index.d'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  ArtProgressEvent,
+  AuthUser,
+  GameEntry,
+  LibraryStatus,
+  PlayStats,
+  PlaytimeMap
+} from '../../preload/index.d'
 import { GameFormModal } from './components/GameFormModal'
-import { ProfileModal } from './components/ProfileModal'
 import { ScanModal } from './components/ScanModal'
 import { SettingsModal, type UiPreferences } from './components/SettingsModal'
+
+const ProfileModal = lazy(() =>
+  import('./components/ProfileModal').then((m) => ({ default: m.ProfileModal }))
+)
 
 type ActiveModal = 'none' | 'settings' | 'profile' | 'game-options' | 'add' | 'edit' | 'scan'
 type LibraryFilter = 'all' | 'recent' | 'favorites'
@@ -37,7 +45,7 @@ function moveModalFocus(dir: 1 | -1): void {
   if (!modal) return
   const focusables = Array.from(
     modal.querySelectorAll<HTMLElement>(
-      'button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])'
+      'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
     )
   ).filter((el) => el.offsetParent !== null)
   if (focusables.length === 0) return
@@ -141,6 +149,11 @@ function App(): React.JSX.Element {
   const [launchError, setLaunchError] = useState('')
   const [fetchingArt, setFetchingArt] = useState(false)
   const [launching, setLaunching] = useState(false)
+  const [artProgress, setArtProgress] = useState<ArtProgressEvent | null>(null)
+  const [updateNotice, setUpdateNotice] = useState<{ version: string; downloaded: boolean } | null>(
+    null
+  )
+  const [gameStats, setGameStats] = useState<PlayStats | null>(null)
   const [smallIcons, setSmallIcons] = useState<Record<string, boolean>>({})
   const [activeModal, setActiveModal] = useState<ActiveModal>('none')
   const [confirmRemove, setConfirmRemove] = useState(false)
@@ -150,6 +163,7 @@ function App(): React.JSX.Element {
   const [metrics, setMetrics] = useState(() => getRibbonMetrics(window.innerWidth))
 
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const gridRef = useRef<HTMLDivElement>(null)
 
   const allGames = useMemo(() => status?.games ?? [], [status])
   const warnings = status?.warnings ?? []
@@ -171,7 +185,10 @@ function App(): React.JSX.Element {
 
     const q = searchQuery.trim().toLowerCase()
     if (q) {
-      list = list.filter((g) => g.name.toLowerCase().includes(q))
+      list = list.filter(
+        (g) =>
+          g.name.toLowerCase().includes(q) || g.tags?.some((tag) => tag.toLowerCase().includes(q))
+      )
     }
     return list
   }, [allGames, filter, favorites, playtime, searchQuery])
@@ -186,7 +203,8 @@ function App(): React.JSX.Element {
     launchError,
     statusOk: status?.ok ?? true,
     soundEnabled,
-    searchOpen
+    searchOpen,
+    layout: prefs.layout
   })
   useEffect(() => {
     latest.current = {
@@ -197,7 +215,8 @@ function App(): React.JSX.Element {
       launchError,
       statusOk: status?.ok ?? true,
       soundEnabled,
-      searchOpen
+      searchOpen,
+      layout: prefs.layout
     }
   }, [
     visibleGames,
@@ -207,8 +226,23 @@ function App(): React.JSX.Element {
     launchError,
     status?.ok,
     soundEnabled,
-    searchOpen
+    searchOpen,
+    prefs.layout
   ])
+
+  const getGridColumns = useCallback((): number => {
+    const grid = gridRef.current
+    if (!grid) return 1
+    const cards = Array.from(grid.children) as HTMLElement[]
+    if (cards.length < 2) return 1
+    const firstTop = cards[0].offsetTop
+    let cols = 0
+    for (const card of cards) {
+      if (card.offsetTop === firstTop) cols += 1
+      else break
+    }
+    return Math.max(cols, 1)
+  }, [])
 
   const busy = useRef(false)
 
@@ -261,11 +295,73 @@ function App(): React.JSX.Element {
   }, [])
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      setUser(fbUser ? { uid: fbUser.uid, email: fbUser.email ?? '' } : null)
-    })
-    return () => unsub()
+    let active = true
+    let unsub: (() => void) | undefined
+    void Promise.all([import('firebase/auth'), import('@lib/firebase')])
+      .then(([{ onAuthStateChanged }, { auth }]) => {
+        if (!active) return
+        unsub = onAuthStateChanged(auth, (fbUser) => {
+          setUser(fbUser ? { uid: fbUser.uid, email: fbUser.email ?? '' } : null)
+        })
+      })
+      .catch(() => {
+        // Firebase is optional if not configured
+      })
+    return () => {
+      active = false
+      unsub?.()
+    }
   }, [])
+
+  useEffect(() => {
+    if (!window.api) return
+    const cleanups = [
+      window.api.onLibraryChanged(() => {
+        void loadLibrary()
+      }),
+      window.api.onArtProgress((ev) => {
+        setArtProgress(ev)
+      }),
+      window.api.onArtDone(() => {
+        setArtProgress(null)
+        void loadLibrary()
+      }),
+      window.api.onPlaytimeUpdated(() => {
+        void refreshPlaytime()
+      }),
+      window.api.onGameCrashed((id) => {
+        const crashed = latest.current.games.find((g) => g.id === id)
+        setLaunchError(`${crashed ? crashed.name : 'Game'} closed unexpectedly.`)
+      }),
+      window.api.onUpdateAvailable((info) => {
+        setUpdateNotice({ version: info.version, downloaded: false })
+      }),
+      window.api.onUpdateDownloaded((info) => {
+        setUpdateNotice({ version: info.version, downloaded: true })
+      })
+    ]
+    return () => {
+      for (const unsub of cleanups) unsub()
+    }
+  }, [loadLibrary, refreshPlaytime])
+
+  const selectedGameId = visibleGames[clampedIndex]?.id
+
+  useEffect(() => {
+    if (activeModal !== 'game-options' || !selectedGameId || !window.api) return
+    let active = true
+    window.api
+      .getPlayStats(selectedGameId)
+      .then((stats) => {
+        if (active) setGameStats(stats)
+      })
+      .catch(() => {
+        if (active) setGameStats(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [activeModal, selectedGameId])
 
   useEffect(() => {
     let active = true
@@ -334,6 +430,7 @@ function App(): React.JSX.Element {
   const closeModal = useCallback(() => {
     setActiveModal('none')
     setConfirmRemove(false)
+    setGameStats(null)
     setModalActionIndex(0)
   }, [])
 
@@ -353,14 +450,15 @@ function App(): React.JSX.Element {
   const handleBackupSave = useCallback(async () => {
     const game = latest.current.games[latest.current.index]
     if (!game || !window.api) return
-    if (!auth.currentUser) {
-      setLaunchError('Sign in to back up saves to Firebase Storage.')
-      closeModal()
-      return
-    }
     setSaveBusy(true)
     setLaunchError('')
     try {
+      const { auth } = await import('@lib/firebase')
+      if (!auth.currentUser) {
+        setLaunchError('Sign in to back up saves to Firebase Storage.')
+        closeModal()
+        return
+      }
       const idToken = await auth.currentUser.getIdToken()
       const res = await window.api.backupGameSave(game.id, idToken)
       if (!res.ok) setLaunchError(res.error ?? 'Could not back up game save.')
@@ -375,14 +473,15 @@ function App(): React.JSX.Element {
   const handleRestoreSave = useCallback(async () => {
     const game = latest.current.games[latest.current.index]
     if (!game || !window.api) return
-    if (!auth.currentUser) {
-      setLaunchError('Sign in to restore saves from Firebase Storage.')
-      closeModal()
-      return
-    }
     setSaveBusy(true)
     setLaunchError('')
     try {
+      const { auth } = await import('@lib/firebase')
+      if (!auth.currentUser) {
+        setLaunchError('Sign in to restore saves from Firebase Storage.')
+        closeModal()
+        return
+      }
       const idToken = await auth.currentUser.getIdToken()
       const res = await window.api.restoreGameSave(game.id, idToken)
       if (!res.ok) setLaunchError(res.error ?? 'Could not restore game save.')
@@ -615,12 +714,22 @@ function App(): React.JSX.Element {
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault()
         move(-1)
-      } else if (e.key === 'ArrowDown' && latest.current.activeModal !== 'none') {
-        e.preventDefault()
-        moveModalFocus(1)
-      } else if (e.key === 'ArrowUp' && latest.current.activeModal !== 'none') {
-        e.preventDefault()
-        moveModalFocus(-1)
+      } else if (e.key === 'ArrowDown') {
+        if (latest.current.activeModal !== 'none') {
+          e.preventDefault()
+          moveModalFocus(1)
+        } else if (latest.current.layout === 'grid') {
+          e.preventDefault()
+          move(getGridColumns())
+        }
+      } else if (e.key === 'ArrowUp') {
+        if (latest.current.activeModal !== 'none') {
+          e.preventDefault()
+          moveModalFocus(-1)
+        } else if (latest.current.layout === 'grid') {
+          e.preventDefault()
+          move(-getGridColumns())
+        }
       } else if (e.key === 'q' || e.key === 'Q') {
         if (latest.current.activeModal === 'none') {
           e.preventDefault()
@@ -651,7 +760,16 @@ function App(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [move, cycleFilter, handleConfirm, handleBack, toggleOptions, loadLibrary, toggleFavorite])
+  }, [
+    move,
+    getGridColumns,
+    cycleFilter,
+    handleConfirm,
+    handleBack,
+    toggleOptions,
+    loadLibrary,
+    toggleFavorite
+  ])
 
   // Gamepad navigation: D-pad/left stick move, LB/RB switch tabs, A (0) select, B (1) back, Y (3) options
   useEffect(() => {
@@ -681,6 +799,9 @@ function App(): React.JSX.Element {
         } else if ((left || right) && now - lastMove > 180) {
           move(left ? -1 : 1)
           lastMove = now
+        } else if ((up || down) && latest.current.layout === 'grid' && now - lastMove > 180) {
+          move(up ? -getGridColumns() : getGridColumns())
+          lastMove = now
         }
 
         const lb = pad.buttons[4]?.pressed ?? false
@@ -708,7 +829,7 @@ function App(): React.JSX.Element {
 
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [move, cycleFilter, handleConfirm, handleBack, toggleOptions])
+  }, [move, getGridColumns, cycleFilter, handleConfirm, handleBack, toggleOptions])
 
   const game = visibleGames[clampedIndex]
   const backdropArt = game?.hero ?? game?.cover
@@ -834,6 +955,28 @@ function App(): React.JSX.Element {
               </svg>
             </button>
           )}
+
+          {artProgress && artProgress.total > 0 && (
+            <span className="art-progress-pill" title="Downloading SteamGridDB artwork">
+              Art {artProgress.done}/{artProgress.total}
+            </span>
+          )}
+
+          {updateNotice &&
+            (updateNotice.downloaded ? (
+              <button
+                type="button"
+                className="update-pill ready"
+                onClick={() => void window.api?.installUpdate()}
+                title="Install downloaded update and restart"
+              >
+                Restart to update v{updateNotice.version}
+              </button>
+            ) : (
+              <span className="update-pill" title="Downloading application update">
+                Updating v{updateNotice.version}...
+              </span>
+            ))}
 
           {warnings.length > 0 && (
             <button
@@ -1046,7 +1189,7 @@ function App(): React.JSX.Element {
         </main>
       ) : prefs.layout === 'grid' ? (
         <main className="grid-stage">
-          <div className="grid-cards">
+          <div ref={gridRef} className="grid-cards">
             {visibleGames.map((g, i) => {
               const isActive = i === clampedIndex
               return (
@@ -1138,6 +1281,15 @@ function App(): React.JSX.Element {
                     ? `${formatDuration(gamePlayRecord.totalMs)} played · Last played ${formatLastPlayed(gamePlayRecord.lastPlayed)}`
                     : 'Press Enter or A to start'}
                 </p>
+              )}
+              {game?.tags && game.tags.length > 0 && (
+                <div className="hero-tags">
+                  {game.tags.map((tag) => (
+                    <span key={tag} className="tag-chip">
+                      {tag}
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
             <div className="hero-actions">
@@ -1293,6 +1445,16 @@ function App(): React.JSX.Element {
               </p>
             )}
 
+            {game?.tags && game.tags.length > 0 && (
+              <div className="hero-tags">
+                {game.tags.map((tag) => (
+                  <span key={tag} className="tag-chip">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
+
             <div className="hero-actions">
               <button
                 type="button"
@@ -1368,6 +1530,37 @@ function App(): React.JSX.Element {
                 ? `${formatDuration(gamePlayRecord.totalMs)} played · Last played ${formatLastPlayed(gamePlayRecord.lastPlayed)}`
                 : 'Manage this game, artwork, or install folder.'}
             </p>
+
+            {gameStats && gameStats.sessions > 0 && (
+              <div className="game-stats-strip">
+                <div className="game-stat-cell">
+                  <span className="game-stat-label">Sessions</span>
+                  <span className="game-stat-val">{gameStats.sessions}</span>
+                </div>
+                <div className="game-stat-cell">
+                  <span className="game-stat-label">Avg session</span>
+                  <span className="game-stat-val">{formatDuration(gameStats.avgSessionMs)}</span>
+                </div>
+                <div className="game-stat-cell">
+                  <span className="game-stat-label">Longest</span>
+                  <span className="game-stat-val">
+                    {formatDuration(gameStats.longestSessionMs)}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {game.notes && <p className="game-notes-box">{game.notes}</p>}
+
+            {game.tags && game.tags.length > 0 && (
+              <div className="tag-chips" style={{ marginBottom: 12 }}>
+                {game.tags.map((tag) => (
+                  <span key={tag} className="tag-chip">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
 
             <div className="options-stack">
               <button
@@ -1481,7 +1674,9 @@ function App(): React.JSX.Element {
 
       {/* Profile / Sign-in / Sign-up Modal */}
       {activeModal === 'profile' && (
-        <ProfileModal user={user} onSynced={loadLibrary} onClose={closeModal} />
+        <Suspense fallback={null}>
+          <ProfileModal user={user} onSynced={loadLibrary} onClose={closeModal} />
+        </Suspense>
       )}
 
       {/* Add / Edit Game Modal */}

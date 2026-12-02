@@ -1582,3 +1582,111 @@ button:focus-visible,
   color: #ffffff;
   background: rgba(255, 255, 255, 0.1);
 }
+
+.art-progress-pill,
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(96, 165, 250, 0.42);
+  background: rgba(37, 99, 235, 0.18);
+  color: #dbeafe;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.update-pill.ready {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(16, 185, 129, 0.22);
+  color: #d1fae5;
+  cursor: pointer;
+}
+
+.update-pill.ready:hover {
+  background: rgba(16, 185, 129, 0.34);
+}
+
+.sheet-textarea {
+  resize: vertical;
+  min-height: 58px;
+  max-height: 112px;
+  line-height: 1.4;
+}
+
+.sheet-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.import-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hero-tags,
+.tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(244, 246, 251, 0.88);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.game-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.game-stat-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.game-stat-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #9aa6c1;
+}
+
+.game-stat-val {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f4f6fb;
+}
+
+.game-notes-box {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(244, 246, 251, 0.85);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}

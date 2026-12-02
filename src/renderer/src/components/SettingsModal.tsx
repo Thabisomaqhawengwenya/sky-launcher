@@ -39,6 +39,15 @@ export function SettingsModal({
   const [tab, setTab] = useState<SettingsTab>('appearance')
   const [apiKey, setApiKey] = useState('')
   const [minimizeOnLaunch, setMinimizeOnLaunch] = useState(true)
+  const [launchAtLogin, setLaunchAtLogin] = useState(false)
+  const [appVersion, setAppVersion] = useState('')
+  const [updateStatus, setUpdateStatus] = useState('')
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [importPreview, setImportPreview] = useState<{
+    filePath: string
+    count: number
+    warnings: string[]
+  } | null>(null)
   const [autoBackupSaves, setAutoBackupSaves] = useState(false)
   const [fbApiKey, setFbApiKey] = useState('')
   const [fbProjectId, setFbProjectId] = useState('')
@@ -60,12 +69,17 @@ export function SettingsModal({
       }
     }
 
-    window.api
-      .getSettings()
-      .then((s: Settings) => {
+    Promise.all([
+      window.api.getSettings(),
+      window.api.getLoginItem().catch(() => ({ enabled: false })),
+      window.api.getVersion().catch(() => '')
+    ])
+      .then(([s, loginItem, ver]: [Settings, { enabled: boolean }, string]) => {
         if (!active) return
         setApiKey(s.steamGridDbApiKey ?? '')
         setMinimizeOnLaunch(s.minimizeOnLaunch ?? true)
+        setLaunchAtLogin(loginItem.enabled)
+        setAppVersion(ver)
         setAutoBackupSaves(s.autoBackupSaves ?? false)
         setFbApiKey(s.firebase?.apiKey ?? '')
         setFbProjectId(s.firebase?.projectId ?? '')
@@ -140,13 +154,102 @@ export function SettingsModal({
         return
       }
       setArtStatus(`Fetching art for ${res.queued} ${res.queued === 1 ? 'game' : 'games'}...`)
-      setTimeout(() => {
-        void onReloadLibrary()
-        setArtStatus('Artwork check complete. Library refreshed.')
-      }, 3000)
     } catch {
       setArtStatus('')
       setError('Could not start artwork download.')
+    }
+  }
+
+  const handleToggleLoginItem = async (enabled: boolean): Promise<void> => {
+    if (!window.api) return
+    setLaunchAtLogin(enabled)
+    setError('')
+    try {
+      const res = await window.api.setLoginItem(enabled)
+      if (!res.ok) {
+        setLaunchAtLogin(!enabled)
+        setError(res.error ?? 'Could not update Windows startup setting.')
+      }
+    } catch {
+      setLaunchAtLogin(!enabled)
+      setError('Could not update Windows startup setting.')
+    }
+  }
+
+  const handleCheckUpdates = async (): Promise<void> => {
+    if (!window.api) return
+    setCheckingUpdate(true)
+    setError('')
+    setUpdateStatus('Checking for updates...')
+    try {
+      const res = await window.api.checkForUpdates()
+      if (!res.ok) {
+        setUpdateStatus(res.error ?? 'Could not check for updates.')
+        return
+      }
+      if (res.version && appVersion && res.version !== appVersion) {
+        setUpdateStatus(`Update v${res.version} found — downloading in background.`)
+      } else {
+        setUpdateStatus(
+          appVersion ? `You are on the latest version (v${appVersion}).` : 'Up to date.'
+        )
+      }
+    } catch {
+      setUpdateStatus('Could not check for updates.')
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
+
+  const handleExportLibrary = async (): Promise<void> => {
+    if (!window.api) return
+    setError('')
+    setMessage('')
+    try {
+      const res = await window.api.exportLibrary()
+      if (res.ok) setMessage('Library exported to games.json.')
+      else if (res.error) setError(res.error)
+    } catch {
+      setError('Could not export library.')
+    }
+  }
+
+  const handleImportLibrary = async (): Promise<void> => {
+    if (!window.api) return
+    setError('')
+    setMessage('')
+    try {
+      const res = await window.api.importLibrary()
+      if (!res.ok) {
+        if (res.error) setError(res.error)
+        return
+      }
+      if (!res.filePath) return
+      setImportPreview({
+        filePath: res.filePath,
+        count: res.games?.length ?? 0,
+        warnings: res.warnings ?? []
+      })
+    } catch {
+      setError('Could not read the selected library file.')
+    }
+  }
+
+  const handleConfirmImport = async (): Promise<void> => {
+    if (!window.api || !importPreview) return
+    setError('')
+    setMessage('')
+    try {
+      const res = await window.api.importLibraryConfirm(importPreview.filePath)
+      if (!res.ok) {
+        setError(res.error ?? 'Could not import library.')
+        return
+      }
+      setImportPreview(null)
+      await onReloadLibrary()
+      setMessage('Library imported successfully.')
+    } catch {
+      setError('Could not import library.')
     }
   }
 
@@ -357,6 +460,20 @@ export function SettingsModal({
 
               <label className="toggle-row">
                 <span>
+                  <span className="toggle-title">Launch at Windows startup</span>
+                  <span className="toggle-sub">
+                    Start Sky Launcher automatically when you sign in
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={launchAtLogin}
+                  onChange={(e) => void handleToggleLoginItem(e.target.checked)}
+                />
+              </label>
+
+              <label className="toggle-row">
+                <span>
                   <span className="toggle-title">Console navigation sounds</span>
                   <span className="toggle-sub">
                     Subtle audio feedback when browsing or launching
@@ -370,15 +487,78 @@ export function SettingsModal({
               </label>
 
               <div className="sheet-row">
-                <span className="sheet-label">Library file</span>
+                <span className="sheet-label">Library backup &amp; file</span>
                 <div className="sheet-file-bar">
                   <span className="sheet-file-name">games.json in %APPDATA%\sky-launcher</span>
+                  <div className="sheet-inline-actions">
+                    <button
+                      type="button"
+                      className="sheet-browse-btn"
+                      onClick={() => void handleExportLibrary()}
+                    >
+                      Export
+                    </button>
+                    <button
+                      type="button"
+                      className="sheet-browse-btn"
+                      onClick={() => void handleImportLibrary()}
+                    >
+                      Import
+                    </button>
+                    <button
+                      type="button"
+                      className="sheet-browse-btn"
+                      onClick={() => void onOpenGamesFile()}
+                    >
+                      Open folder
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {importPreview && (
+                <div className="warnings-box import-preview-box">
+                  <h3>
+                    Import {importPreview.count} {importPreview.count === 1 ? 'game' : 'games'}?
+                  </h3>
+                  <p className="toggle-sub">
+                    {importPreview.warnings.length > 0
+                      ? `${importPreview.warnings.length} invalid ${importPreview.warnings.length === 1 ? 'entry' : 'entries'} will be skipped.`
+                      : 'Replaces your current library after validation.'}
+                  </p>
+                  <div className="confirm-remove-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => void handleConfirmImport()}
+                    >
+                      Confirm import
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setImportPreview(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="sheet-row">
+                <span className="sheet-label">Updates</span>
+                <div className="sheet-file-bar">
+                  <span className="sheet-file-name">
+                    {updateStatus ||
+                      (appVersion ? `Sky Launcher v${appVersion}` : 'Sky Launcher desktop')}
+                  </span>
                   <button
                     type="button"
                     className="sheet-browse-btn"
-                    onClick={() => void onOpenGamesFile()}
+                    disabled={checkingUpdate}
+                    onClick={() => void handleCheckUpdates()}
                   >
-                    Open folder
+                    {checkingUpdate ? 'Checking...' : 'Check for updates'}
                   </button>
                 </div>
               </div>

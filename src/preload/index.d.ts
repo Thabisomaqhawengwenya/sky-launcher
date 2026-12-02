@@ -211,12 +211,18 @@ declare global {
        */
       restoreGameSave(id: string, idToken: string): Promise<LaunchResult>
 
+      // ── App updates ──────────────────────────────────────────────────────
+      checkForUpdates(): Promise<{ ok: boolean; version?: string; error?: string }>
+      installUpdate(): Promise<LaunchResult>
+
       // ── Push event subscriptions ─────────────────────────────────────────
       onLibraryChanged(cb: () => void): () => void
       onArtProgress(cb: (event: ArtProgressEvent) => void): () => void
       onArtDone(cb: () => void): () => void
       onPlaytimeUpdated(cb: (id: string) => void): () => void
       onGameCrashed(cb: (id: string) => void): () => void
+      onUpdateAvailable(cb: (info: { version: string }) => void): () => void
+      onUpdateDownloaded(cb: (info: { version: string }) => void): () => void
     }
   }
 }
