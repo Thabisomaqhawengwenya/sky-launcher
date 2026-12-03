@@ -8,13 +8,18 @@ import type {
   PlaytimeMap
 } from '../../preload/index.d'
 import { GameFormModal } from './components/GameFormModal'
+import { GameHubView } from './components/GameHubView'
+import { OnboardingView } from './components/OnboardingView'
 import { ScanModal } from './components/ScanModal'
 import { SettingsModal, type UiPreferences } from './components/SettingsModal'
+import { StatsView } from './components/StatsView'
 
 const ProfileModal = lazy(() =>
   import('./components/ProfileModal').then((m) => ({ default: m.ProfileModal }))
 )
 
+type ActivePage = 'home' | 'library' | 'stats' | 'hub'
+type LibrarySort = 'az' | 'most-played' | 'recent'
 type ActiveModal = 'none' | 'settings' | 'profile' | 'game-options' | 'add' | 'edit' | 'scan'
 type LibraryFilter = 'all' | 'recent' | 'favorites'
 
@@ -154,6 +159,11 @@ function App(): React.JSX.Element {
     null
   )
   const [gameStats, setGameStats] = useState<PlayStats | null>(null)
+  const [activePage, setActivePage] = useState<ActivePage>('home')
+  const [selectedTag, setSelectedTag] = useState('all')
+  const [librarySort, setLibrarySort] = useState<LibrarySort>('az')
+  const [missingOnly, setMissingOnly] = useState(false)
+  const [onboardingSkipped, setOnboardingSkipped] = useState(false)
   const [smallIcons, setSmallIcons] = useState<Record<string, boolean>>({})
   const [activeModal, setActiveModal] = useState<ActiveModal>('none')
   const [confirmRemove, setConfirmRemove] = useState(false)
@@ -167,6 +177,14 @@ function App(): React.JSX.Element {
 
   const allGames = useMemo(() => status?.games ?? [], [status])
   const warnings = status?.warnings ?? []
+
+  const allTags = useMemo(() => {
+    const tagSet = new Set<string>()
+    for (const g of allGames) {
+      for (const tag of g.tags ?? []) tagSet.add(tag)
+    }
+    return Array.from(tagSet).sort((a, b) => a.localeCompare(b))
+  }, [allGames])
 
   const visibleGames = useMemo(() => {
     let list = allGames
@@ -193,11 +211,35 @@ function App(): React.JSX.Element {
     return list
   }, [allGames, filter, favorites, playtime, searchQuery])
 
+  const libraryGames = useMemo(() => {
+    let list = visibleGames
+    if (selectedTag !== 'all') {
+      list = list.filter((g) => g.tags?.includes(selectedTag))
+    }
+    if (missingOnly) {
+      list = list.filter((g) => g.missingTarget)
+    }
+    if (librarySort === 'az') {
+      return [...list].sort((a, b) => a.name.localeCompare(b.name))
+    }
+    if (librarySort === 'most-played') {
+      return [...list].sort(
+        (a, b) => (playtime[b.id]?.totalMs ?? 0) - (playtime[a.id]?.totalMs ?? 0)
+      )
+    }
+    return [...list].sort((a, b) => {
+      const ta = Date.parse(playtime[a.id]?.lastPlayed ?? '') || 0
+      const tb = Date.parse(playtime[b.id]?.lastPlayed ?? '') || 0
+      return tb - ta
+    })
+  }, [visibleGames, selectedTag, missingOnly, librarySort, playtime])
+
   const clampedIndex = Math.min(index, Math.max(visibleGames.length - 1, 0))
 
   const latest = useRef({
     games: visibleGames,
     index: clampedIndex,
+    activePage,
     activeModal,
     modalActionIndex,
     launchError,
@@ -210,6 +252,7 @@ function App(): React.JSX.Element {
     latest.current = {
       games: visibleGames,
       index: clampedIndex,
+      activePage,
       activeModal,
       modalActionIndex,
       launchError,
@@ -221,6 +264,7 @@ function App(): React.JSX.Element {
   }, [
     visibleGames,
     clampedIndex,
+    activePage,
     activeModal,
     modalActionIndex,
     launchError,
@@ -348,7 +392,13 @@ function App(): React.JSX.Element {
   const selectedGameId = visibleGames[clampedIndex]?.id
 
   useEffect(() => {
-    if (activeModal !== 'game-options' || !selectedGameId || !window.api) return
+    if (
+      (activeModal !== 'game-options' && activePage !== 'hub') ||
+      !selectedGameId ||
+      !window.api
+    ) {
+      return
+    }
     let active = true
     window.api
       .getPlayStats(selectedGameId)
@@ -361,7 +411,7 @@ function App(): React.JSX.Element {
     return () => {
       active = false
     }
-  }, [activeModal, selectedGameId])
+  }, [activeModal, activePage, selectedGameId])
 
   useEffect(() => {
     let active = true
@@ -636,6 +686,83 @@ function App(): React.JSX.Element {
     await window.api.openGamesFile()
   }, [])
 
+  const launchGameById = useCallback(
+    async (id: string) => {
+      if (busy.current) return
+      if (!window.api) {
+        setLaunchError('Launching games requires the Sky Launcher Electron desktop window.')
+        return
+      }
+      busy.current = true
+      setLaunching(true)
+      setLaunchError('')
+      playUiSound('confirm', latest.current.soundEnabled)
+      try {
+        const res = await window.api.launchGame(id)
+        if (!res.ok) {
+          setLaunchError(
+            res.error ?? 'Could not start this game. Check its path or URI in games.json.'
+          )
+        } else {
+          void refreshPlaytime()
+        }
+      } catch {
+        setLaunchError('Could not start this game. Check its path or URI in games.json.')
+      } finally {
+        setTimeout(() => {
+          busy.current = false
+          setLaunching(false)
+        }, 1200)
+      }
+    },
+    [refreshPlaytime]
+  )
+
+  const openGameHub = useCallback(
+    (gameId: string) => {
+      const idxInAll = allGames.findIndex((g) => g.id === gameId)
+      if (idxInAll >= 0) {
+        setFilter('all')
+        setSearchQuery('')
+        setIndex(idxInAll)
+      }
+      setConfirmRemove(false)
+      setActiveModal('none')
+      setActivePage('hub')
+      playUiSound('confirm', latest.current.soundEnabled)
+    },
+    [allGames]
+  )
+
+  const relocateGameExe = useCallback(
+    async (gameId: string) => {
+      if (!window.api) return
+      const picked = await window.api.pickExe()
+      if (!picked) return
+      const res = await window.api.editGame(gameId, { exe: picked })
+      if (!res.ok) {
+        setLaunchError(res.error ?? 'Could not update executable path.')
+        return
+      }
+      setLaunchError('')
+      await loadLibrary(gameId)
+    },
+    [loadLibrary]
+  )
+
+  const saveGameNotes = useCallback(
+    async (gameId: string, notes: string) => {
+      if (!window.api) return
+      const res = await window.api.editGame(gameId, { notes })
+      if (!res.ok) {
+        setLaunchError(res.error ?? 'Could not save notes.')
+        return
+      }
+      await loadLibrary(gameId)
+    },
+    [loadLibrary]
+  )
+
   const activateModalAction = useCallback(() => {
     if (latest.current.modalActionIndex === 0) {
       void openGamesFile()
@@ -672,6 +799,10 @@ function App(): React.JSX.Element {
     }
     if (latest.current.launchError) {
       setLaunchError('')
+      return
+    }
+    if (latest.current.activePage !== 'home') {
+      setActivePage('home')
     }
   }, [closeModal])
 
@@ -694,7 +825,8 @@ function App(): React.JSX.Element {
         if (
           latest.current.activeModal !== 'none' ||
           latest.current.searchOpen ||
-          latest.current.launchError
+          latest.current.launchError ||
+          latest.current.activePage !== 'home'
         ) {
           e.preventDefault()
           handleBack()
@@ -871,39 +1003,30 @@ function App(): React.JSX.Element {
 
       {/* PS5-style Top Bar */}
       <header className="topbar">
-        <nav className="nav-tabs" aria-label="Library filters">
+        <nav className="nav-tabs" aria-label="Main navigation">
           <button
             type="button"
-            className={`nav-tab-btn ${filter === 'all' ? 'active' : ''}`}
-            onClick={() => {
-              setFilter('all')
-              setIndex(0)
-            }}
+            className={`nav-tab-btn ${activePage === 'home' || activePage === 'hub' ? 'active' : ''}`}
+            onClick={() => setActivePage('home')}
           >
-            Games
+            Home
           </button>
           <button
             type="button"
-            className={`nav-tab-btn ${filter === 'recent' ? 'active' : ''}`}
-            onClick={() => {
-              setFilter('recent')
-              setIndex(0)
-            }}
+            className={`nav-tab-btn ${activePage === 'library' ? 'active' : ''}`}
+            onClick={() => setActivePage('library')}
           >
-            Recent
+            Library
           </button>
           <button
             type="button"
-            className={`nav-tab-btn ${filter === 'favorites' ? 'active' : ''}`}
-            onClick={() => {
-              setFilter('favorites')
-              setIndex(0)
-            }}
+            className={`nav-tab-btn ${activePage === 'stats' ? 'active' : ''}`}
+            onClick={() => setActivePage('stats')}
           >
-            Favourites
+            Activity
           </button>
           <span className="nav-count">
-            {visibleGames.length} {visibleGames.length === 1 ? 'title' : 'titles'}
+            {allGames.length} {allGames.length === 1 ? 'title' : 'titles'}
           </span>
         </nav>
 
@@ -991,7 +1114,7 @@ function App(): React.JSX.Element {
           )}
 
           <button type="button" className="top-action-btn" onClick={() => setActiveModal('scan')}>
-            Scan laptop
+            Scan PC
           </button>
 
           <button type="button" className="top-action-btn" onClick={() => setActiveModal('add')}>
@@ -1089,6 +1212,212 @@ function App(): React.JSX.Element {
             </div>
           </section>
         </main>
+      ) : status.isFirstRun && !onboardingSkipped && !isErrorState ? (
+        <OnboardingView
+          onDone={async () => {
+            setOnboardingSkipped(true)
+            await loadLibrary()
+          }}
+          onOpenManualAdd={() => {
+            setOnboardingSkipped(true)
+            setActiveModal('add')
+          }}
+        />
+      ) : activePage === 'hub' && game ? (
+        <GameHubView
+          key={game.id}
+          game={game}
+          playRecord={gamePlayRecord}
+          stats={gameStats}
+          isFavorite={isFavorite}
+          launching={launching}
+          fetchingArt={fetchingArt}
+          saveBusy={saveBusy}
+          onBack={() => setActivePage('home')}
+          onLaunch={() => launch()}
+          onToggleFavorite={() => toggleFavorite(game.id)}
+          onFetchArt={() => fetchSelectedArt()}
+          onRevealGame={() => revealSelectedGame()}
+          onEditGame={() => setActiveModal('edit')}
+          onRelocateExe={() => relocateGameExe(game.id)}
+          onSaveNotes={(nextNotes) => saveGameNotes(game.id, nextNotes)}
+          onBackupSave={() => handleBackupSave()}
+          onRestoreSave={() => handleRestoreSave()}
+          onRemoveGame={async () => {
+            await removeSelectedGame()
+            setActivePage('home')
+          }}
+        />
+      ) : activePage === 'stats' ? (
+        <StatsView
+          games={allGames}
+          playtime={playtime}
+          onSelectGame={openGameHub}
+          onRelocateExe={relocateGameExe}
+          onOpenScan={() => setActiveModal('scan')}
+          onFetchMissingArt={async () => {
+            if (window.api) await window.api.fetchArtAll()
+          }}
+        />
+      ) : activePage === 'library' ? (
+        <main className="library-stage" aria-label="Full game library">
+          <div className="library-controls">
+            <div className="library-filter-pills">
+              {(['all', 'recent', 'favorites'] as LibraryFilter[]).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`seg-btn ${filter === f ? 'active' : ''}`}
+                  onClick={() => {
+                    setFilter(f)
+                    setIndex(0)
+                  }}
+                >
+                  {f === 'all' ? 'All games' : f === 'recent' ? 'Recent' : 'Favourites'}
+                </button>
+              ))}
+              {allGames.some((g) => g.missingTarget) && (
+                <button
+                  type="button"
+                  className={`seg-btn ${missingOnly ? 'active' : ''}`}
+                  onClick={() => setMissingOnly((prev) => !prev)}
+                >
+                  Missing .exe
+                </button>
+              )}
+            </div>
+
+            <div className="library-selects">
+              {allTags.length > 0 && (
+                <select
+                  className="library-select"
+                  aria-label="Filter by tag"
+                  value={selectedTag}
+                  onChange={(e) => setSelectedTag(e.target.value)}
+                >
+                  <option value="all">All tags</option>
+                  {allTags.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                className="library-select"
+                aria-label="Sort games"
+                value={librarySort}
+                onChange={(e) => setLibrarySort(e.target.value as LibrarySort)}
+              >
+                <option value="az">Sort: A–Z</option>
+                <option value="most-played">Sort: Most played</option>
+                <option value="recent">Sort: Recently played</option>
+              </select>
+            </div>
+          </div>
+
+          {libraryGames.length === 0 ? (
+            <div className="state-card library-empty-card">
+              <span className="state-badge">No matches</span>
+              <h1>No games match these filters</h1>
+              <p className="state-copy">
+                Reset the active filter or search query to see your full library.
+              </p>
+              <div className="action-row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setFilter('all')
+                    setSelectedTag('all')
+                    setMissingOnly(false)
+                    setSearchQuery('')
+                    setSearchOpen(false)
+                  }}
+                >
+                  Reset filters
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="library-grid">
+              {libraryGames.map((g) => {
+                const rec = playtime[g.id]
+                return (
+                  <article key={g.id} className="library-card">
+                    <button
+                      type="button"
+                      className="library-card-hit"
+                      onClick={() => openGameHub(g.id)}
+                    >
+                      <div
+                        className={`library-card-art ${smallIcons[g.id] ? 'is-small-icon' : ''}`}
+                        style={{ ['--tile-accent' as string]: g.color ?? g.autoColor ?? '#2f6bff' }}
+                      >
+                        {g.cover ? (
+                          <img src={g.cover} alt={g.name} draggable={false} />
+                        ) : (
+                          <div
+                            className="tile-fallback"
+                            style={{ ['--tile-accent' as string]: g.color ?? '#2f6bff' }}
+                          >
+                            <svg
+                              width="34"
+                              height="34"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              aria-hidden="true"
+                              className="tile-fallback-icon"
+                            >
+                              <path
+                                d="M6.5 8.5h11a3.5 3.5 0 0 1 3.4 4.3l-.9 3.8a2.3 2.3 0 0 1-4.1.8l-1.5-2h-4.8l-1.5 2a2.3 2.3 0 0 1-4.1-.8l-.9-3.8A3.5 3.5 0 0 1 6.5 8.5Z"
+                                stroke="currentColor"
+                                strokeWidth="1.6"
+                              />
+                              <path
+                                d="M8 11.5v3M6.5 13h3M15.5 12h.01M17.5 13.5h.01"
+                                stroke="currentColor"
+                                strokeWidth="1.6"
+                                strokeLinecap="round"
+                              />
+                            </svg>
+                          </div>
+                        )}
+                      </div>
+                      <div className="library-card-info">
+                        <h3 className="library-card-title">{g.name}</h3>
+                        <p className="library-card-sub">
+                          {rec ? `${formatDuration(rec.totalMs)} played` : 'Not played yet'}
+                        </p>
+                      </div>
+                    </button>
+                    <div className="library-card-foot">
+                      {g.missingTarget ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary library-mini-btn"
+                          onClick={() => void relocateGameExe(g.id)}
+                        >
+                          Relocate .exe
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-primary library-mini-btn"
+                          disabled={launching}
+                          onClick={() => void launchGameById(g.id)}
+                        >
+                          Play
+                        </button>
+                      )}
+                      {favorites.includes(g.id) && <span className="tag-chip">Fav</span>}
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          )}
+        </main>
       ) : isErrorState ? (
         <main className="center-panel" role="alert">
           <div className={`state-card ${isElectron ? 'state-card-error' : ''}`}>
@@ -1132,8 +1461,8 @@ function App(): React.JSX.Element {
             <h1>No playable games yet</h1>
             <p className="state-copy">
               {warnings.length > 0
-                ? 'All entries in games.json were skipped because of invalid paths or URIs. Scan your laptop, add a game, or open games.json.'
-                : 'Scan your laptop for installed games or add a game executable directly.'}
+                ? 'All entries in games.json were skipped because of invalid paths or URIs. Scan your PC, add a game, or open games.json.'
+                : 'Scan your PC for installed games or add a game executable directly.'}
             </p>
             <div className="action-row">
               <button
@@ -1141,7 +1470,7 @@ function App(): React.JSX.Element {
                 className="btn btn-primary"
                 onClick={() => setActiveModal('scan')}
               >
-                Scan laptop for games
+                Scan PC for games
               </button>
               <button
                 type="button"
@@ -1264,12 +1593,36 @@ function App(): React.JSX.Element {
 
           <section className="grid-footer-bar">
             <div className="grid-footer-info">
-              {gamePlayRecord?.sessionStart && (
-                <span className="running-pill">
-                  <span className="running-dot" />
-                  Running
-                </span>
-              )}
+              <div className="hero-status-row">
+                {gamePlayRecord?.sessionStart && (
+                  <span className="running-pill">
+                    <span className="running-dot" />
+                    Running
+                  </span>
+                )}
+                {game?.missingTarget && (
+                  <button
+                    type="button"
+                    className="missing-badge"
+                    onClick={() => game && void relocateGameExe(game.id)}
+                  >
+                    Missing .exe · Relocate
+                  </button>
+                )}
+                {filter !== 'all' && (
+                  <button
+                    type="button"
+                    className="filter-active-chip"
+                    onClick={() => {
+                      setFilter('all')
+                      setIndex(0)
+                    }}
+                    title="Click to show all games"
+                  >
+                    Filter: {filter === 'recent' ? 'Recent' : 'Favourites'} ×
+                  </button>
+                )}
+              </div>
               <h1 className="grid-hero-title">{game?.name}</h1>
               {launchError ? (
                 <div className="error-banner" role="alert">
@@ -1300,6 +1653,15 @@ function App(): React.JSX.Element {
                 disabled={launching}
               >
                 {launching ? 'Starting...' : 'Play'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  if (game) openGameHub(game.id)
+                }}
+              >
+                Details
               </button>
               <button
                 type="button"
@@ -1421,12 +1783,36 @@ function App(): React.JSX.Element {
 
           {/* Lower-Left Hero Title & Play Hub */}
           <section className="hero-hub">
-            {gamePlayRecord?.sessionStart && (
-              <span className="running-pill">
-                <span className="running-dot" />
-                Running
-              </span>
-            )}
+            <div className="hero-status-row">
+              {gamePlayRecord?.sessionStart && (
+                <span className="running-pill">
+                  <span className="running-dot" />
+                  Running
+                </span>
+              )}
+              {game?.missingTarget && (
+                <button
+                  type="button"
+                  className="missing-badge"
+                  onClick={() => game && void relocateGameExe(game.id)}
+                >
+                  Missing .exe · Relocate
+                </button>
+              )}
+              {filter !== 'all' && (
+                <button
+                  type="button"
+                  className="filter-active-chip"
+                  onClick={() => {
+                    setFilter('all')
+                    setIndex(0)
+                  }}
+                  title="Click to show all games"
+                >
+                  Filter: {filter === 'recent' ? 'Recent' : 'Favourites'} ×
+                </button>
+              )}
+            </div>
             <h1 className="hero-title">{game?.name}</h1>
 
             {launchError ? (
@@ -1463,6 +1849,15 @@ function App(): React.JSX.Element {
                 disabled={launching}
               >
                 {launching ? 'Starting...' : 'Play'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  if (game) openGameHub(game.id)
+                }}
+              >
+                Details
               </button>
               <button
                 type="button"
@@ -1563,6 +1958,25 @@ function App(): React.JSX.Element {
             )}
 
             <div className="options-stack">
+              <button type="button" className="option-row-btn" onClick={() => openGameHub(game.id)}>
+                <span>Open full Game Hub</span>
+                <span className="option-hint">Stats, notes &amp; media</span>
+              </button>
+
+              {game.missingTarget && (
+                <button
+                  type="button"
+                  className="option-row-btn"
+                  onClick={() => {
+                    closeModal()
+                    void relocateGameExe(game.id)
+                  }}
+                >
+                  <span>Relocate missing .exe</span>
+                  <span className="option-hint">Pick new path</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 className="option-row-btn"
@@ -1686,18 +2100,24 @@ function App(): React.JSX.Element {
           initialGame={activeModal === 'edit' ? game : undefined}
           onClose={closeModal}
           onSaved={async (savedGame: GameEntry | undefined) => {
+            if (status?.isFirstRun) {
+              await window.api?.setSettings({ onboardingCompleted: true }).catch(() => {})
+            }
             closeModal()
             await loadLibrary(savedGame?.id)
           }}
         />
       )}
 
-      {/* Scan Laptop Modal */}
+      {/* Scan PC Modal */}
       {activeModal === 'scan' && (
         <ScanModal
           existingNames={allGames.map((g) => g.name)}
           onClose={closeModal}
           onImported={async () => {
+            if (status?.isFirstRun) {
+              await window.api?.setSettings({ onboardingCompleted: true }).catch(() => {})
+            }
             await loadLibrary()
           }}
         />

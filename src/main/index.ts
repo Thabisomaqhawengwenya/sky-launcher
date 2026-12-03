@@ -1,17 +1,10 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, net, screen, nativeImage } from 'electron'
 import { join, dirname, extname, isAbsolute, basename } from 'path'
 import { spawn, execFile, type ChildProcess } from 'child_process'
-import {
-  existsSync,
-  readFileSync,
-  writeFileSync,
-  readdirSync,
-  statSync,
-  mkdirSync,
-  watch
-} from 'fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, watch } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { autoUpdater } from 'electron-updater'
+import { scanPcGames, scanSmartFolder, type RawScanCandidate } from './gameScanner'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -53,6 +46,8 @@ type GameEntry = {
   notes?: string
   tags?: string[]
   hasSavePath: boolean
+  missingTarget?: boolean
+  hasExe?: boolean
 }
 
 type LaunchResult = { ok: boolean; error?: string }
@@ -62,13 +57,10 @@ type LibraryStatus = {
   games: GameEntry[]
   error?: string
   warnings: string[]
+  isFirstRun?: boolean
 }
 
-type ScanCandidate = {
-  name: string
-  exe?: string
-  uri?: string
-  source: 'steam' | 'epic' | 'gog' | 'folder'
+type ScanCandidate = RawScanCandidate & {
   alreadyInLibrary: boolean
 }
 
@@ -106,6 +98,7 @@ type Settings = {
   minimizeOnLaunch?: boolean
   gamesJsonPath?: string
   autoBackupSaves?: boolean
+  onboardingCompleted?: boolean
   /** Firebase project config — stored here so main can use it for Storage REST calls. */
   firebase?: FirebaseConfig
 }
@@ -130,30 +123,6 @@ const MIME: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp'
 }
-
-const LAUNCHER_EXE_BLOCKLIST = new Set([
-  'uninstall.exe',
-  'unins000.exe',
-  'unins001.exe',
-  'crashreporter.exe',
-  'crashhandler.exe',
-  'helper.exe',
-  'redist.exe',
-  'vcredist_x64.exe',
-  'vcredist_x86.exe',
-  'vc_redist.x64.exe',
-  'vc_redist.x86.exe',
-  'dxsetup.exe',
-  'dotnetfx.exe',
-  'setup.exe',
-  'install.exe',
-  'installer.exe',
-  'unarc.exe',
-  'creativeengine.exe'
-])
-
-const NON_GAME_EXE_RE =
-  /(?:unins\d*|setup|install|redist|vcredist|directx|dxsetup|dotnet|prereq|crash(?:handler|pad|report)|unitycrashhandler|unrealcefsubprocess|cefprocess|webview|updater?|helper|benchmark|config(?:urator)?|tool|diagnos)/i
 
 function stripBom(raw: string): string {
   return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
@@ -194,21 +163,6 @@ function findLocalFolderArt(exe: string | undefined): string | undefined {
   }
   return undefined
 }
-
-const SAMPLE: Game[] = [
-  {
-    id: 'notepad',
-    name: 'Notepad (test launch)',
-    exe: 'C:\\Windows\\System32\\notepad.exe',
-    color: '#2f6bff'
-  },
-  {
-    id: 'steam-example',
-    name: 'Steam game (example)',
-    uri: 'steam://rungameid/730',
-    color: '#16a085'
-  }
-]
 
 const ART_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -256,6 +210,7 @@ function loadSettings(): Settings {
     if (typeof s.steamGridDbApiKey === 'string') out.steamGridDbApiKey = s.steamGridDbApiKey
     if (typeof s.minimizeOnLaunch === 'boolean') out.minimizeOnLaunch = s.minimizeOnLaunch
     if (typeof s.autoBackupSaves === 'boolean') out.autoBackupSaves = s.autoBackupSaves
+    if (typeof s.onboardingCompleted === 'boolean') out.onboardingCompleted = s.onboardingCompleted
     if (typeof s.gamesJsonPath === 'string' && isAbsolute(s.gamesJsonPath)) {
       out.gamesJsonPath = s.gamesJsonPath
     }
@@ -444,11 +399,11 @@ function loadGames(): LoadResult {
 
   if (!existsSync(file)) {
     try {
-      writeFileSync(file, JSON.stringify(SAMPLE, null, 2), 'utf-8')
+      writeFileSync(file, '[]', 'utf-8')
     } catch {
-      // Proceed with sample in memory.
+      // Proceed with empty library in memory.
     }
-    return { games: SAMPLE, warnings: [] }
+    return { games: [], warnings: [] }
   }
 
   let raw: unknown
@@ -614,7 +569,9 @@ async function toEntry(g: Game): Promise<GameEntry> {
     hero,
     notes: g.notes,
     tags: g.tags,
-    hasSavePath: Boolean(g.savePath)
+    hasSavePath: Boolean(g.savePath),
+    hasExe: Boolean(g.exe),
+    missingTarget: Boolean(g.exe && !existsSync(g.exe))
   }
 }
 
@@ -1017,175 +974,21 @@ function regQuerySubkeys(key: string): Promise<string[]> {
 }
 
 // ---------------------------------------------------------------------------
-// Store scanners
+// Store & PC scan deduplication
 // ---------------------------------------------------------------------------
 
-function parseVdfFlat(text: string): Map<string, string> {
-  const map = new Map<string, string>()
-  const re = /"([^"]+)"\s+"([^"]*)"/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(text)) !== null) map.set(m[1].toLowerCase(), m[2])
-  return map
-}
-
-function steamLibraryRoots(steamInstall: string): string[] {
-  const vdfPath = join(steamInstall, 'steamapps', 'libraryfolders.vdf')
-  if (!existsSync(vdfPath)) return [steamInstall]
-  try {
-    const text = readFileSync(vdfPath, 'utf-8')
-    const roots: string[] = [steamInstall]
-    const re = /"path"\s+"([^"]+)"/gi
-    let m: RegExpExecArray | null
-    while ((m = re.exec(text)) !== null) {
-      const p = m[1].replace(/\\\\/g, '\\')
-      if (!roots.includes(p)) roots.push(p)
-    }
-    return roots
-  } catch {
-    return [steamInstall]
-  }
-}
-
-async function scanSteam(): Promise<Omit<ScanCandidate, 'alreadyInLibrary'>[]> {
-  const candidates: Omit<ScanCandidate, 'alreadyInLibrary'>[] = []
-  const installPath = await regQuery('HKLM\\SOFTWARE\\WOW6432Node\\Valve\\Steam', 'InstallPath')
-  if (!installPath) return candidates
-
-  const roots = steamLibraryRoots(installPath)
-  for (const root of roots) {
-    const appsDir = join(root, 'steamapps')
-    if (!existsSync(appsDir)) continue
-    let manifests: string[]
-    try {
-      manifests = readdirSync(appsDir).filter(
-        (f) => f.startsWith('appmanifest_') && f.endsWith('.acf')
-      )
-    } catch {
-      continue
-    }
-    for (const mf of manifests) {
-      try {
-        const kv = parseVdfFlat(readFileSync(join(appsDir, mf), 'utf-8'))
-        const appid = kv.get('appid'),
-          name = kv.get('name'),
-          installdir = kv.get('installdir')
-        if (!appid || !name || !installdir) continue
-        candidates.push({ name, uri: `steam://rungameid/${appid}`, source: 'steam' })
-      } catch {
-        continue
-      }
-    }
-  }
-  return candidates
-}
-
-async function scanEpic(): Promise<Omit<ScanCandidate, 'alreadyInLibrary'>[]> {
-  const candidates: Omit<ScanCandidate, 'alreadyInLibrary'>[] = []
-  const manifestDir = join(
-    process.env['ProgramData'] ?? 'C:\\ProgramData',
-    'Epic',
-    'EpicGamesLauncher',
-    'Data',
-    'Manifests'
-  )
-  if (!existsSync(manifestDir)) return candidates
-  let files: string[]
-  try {
-    files = readdirSync(manifestDir).filter((f) => f.endsWith('.item'))
-  } catch {
-    return candidates
-  }
-  for (const file of files) {
-    try {
-      const raw = JSON.parse(readFileSync(join(manifestDir, file), 'utf-8'))
-      const name: unknown = raw.DisplayName,
-        location: unknown = raw.InstallLocation
-      const launchExe: unknown = raw.LaunchExecutable
-      const catalogItemId: unknown = raw.CatalogItemId,
-        namespaceProp: unknown = raw.CatalogNamespace
-      if (typeof name !== 'string' || !name) continue
-      if (typeof location !== 'string' || !location) continue
-      if (typeof launchExe !== 'string' || !launchExe) continue
-      const exeAbs = join(location, launchExe)
-      if (typeof catalogItemId === 'string' && typeof namespaceProp === 'string') {
-        candidates.push({
-          name,
-          uri: `com.epicgames.launcher://apps/${namespaceProp}%3A${catalogItemId}%3A${catalogItemId}?action=launch&silent=true`,
-          source: 'epic'
-        })
-      } else if (existsSync(exeAbs)) {
-        candidates.push({ name, exe: exeAbs, source: 'epic' })
-      }
-    } catch {
-      continue
-    }
-  }
-  return candidates
-}
-
-async function scanGog(): Promise<Omit<ScanCandidate, 'alreadyInLibrary'>[]> {
-  const candidates: Omit<ScanCandidate, 'alreadyInLibrary'>[] = []
-  const subkeys = await regQuerySubkeys('HKLM\\SOFTWARE\\WOW6432Node\\GOG.com\\Games')
-  for (const subkey of subkeys) {
-    const [name, exe, gameId] = await Promise.all([
-      regQuery(subkey, 'gameName'),
-      regQuery(subkey, 'exe'),
-      regQuery(subkey, 'gameID')
-    ])
-    if (!name) continue
-    if (gameId) {
-      candidates.push({ name, uri: `goggalaxy://openGame/${gameId}`, source: 'gog' })
-    } else if (exe && isAbsolute(exe) && existsSync(exe)) {
-      candidates.push({ name, exe, source: 'gog' })
-    }
-  }
-  return candidates
-}
-
-function scanFolder(folderPath: string, depth = 3): Omit<ScanCandidate, 'alreadyInLibrary'>[] {
-  const candidates: Omit<ScanCandidate, 'alreadyInLibrary'>[] = []
-  function walk(dir: string, remaining: number): void {
-    if (remaining < 0) return
-    let entries: string[]
-    try {
-      entries = readdirSync(dir)
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      const full = join(dir, entry)
-      try {
-        const st = statSync(full)
-        if (st.isDirectory()) {
-          walk(full, remaining - 1)
-        } else if (
-          extname(entry).toLowerCase() === '.exe' &&
-          !LAUNCHER_EXE_BLOCKLIST.has(entry.toLowerCase()) &&
-          !NON_GAME_EXE_RE.test(basename(entry, '.exe'))
-        ) {
-          candidates.push({ name: basename(entry, '.exe'), exe: full, source: 'folder' })
-        }
-      } catch {
-        continue
-      }
-    }
-  }
-  walk(folderPath, depth)
-  return candidates
-}
-
-function markDuplicates(
-  candidates: Omit<ScanCandidate, 'alreadyInLibrary'>[],
-  existing: Game[]
-): ScanCandidate[] {
+function markDuplicates(candidates: RawScanCandidate[], existing: Game[]): ScanCandidate[] {
   const existingUris = new Set(existing.map((g) => g.uri).filter(Boolean) as string[])
   const existingExes = new Set(
     existing.map((g) => g.exe?.toLowerCase()).filter(Boolean) as string[]
   )
+  const existingNames = new Set(existing.map((g) => g.name.trim().toLowerCase()))
   return candidates.map((c) => ({
     ...c,
     alreadyInLibrary:
-      (!!c.uri && existingUris.has(c.uri)) || (!!c.exe && existingExes.has(c.exe.toLowerCase()))
+      (!!c.uri && existingUris.has(c.uri)) ||
+      (!!c.exe && existingExes.has(c.exe.toLowerCase())) ||
+      existingNames.has(c.name.trim().toLowerCase())
   }))
 }
 
@@ -1309,7 +1112,8 @@ app.whenReady().then(() => {
         ok: !parseError,
         games: await Promise.all(games.map(toEntry)),
         error: parseError,
-        warnings
+        warnings,
+        isFirstRun: !parseError && games.length === 0 && !loadSettings().onboardingCompleted
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -1520,12 +1324,12 @@ app.whenReady().then(() => {
     }
   })
 
-  // ── Store + folder scanning ───────────────────────────────────────────────
+  // ── Store + PC folder scanning ────────────────────────────────────────────
 
   ipcMain.handle('games:scan', async (): Promise<ScanCandidate[]> => {
     try {
-      const [steam, epic, gog] = await Promise.all([scanSteam(), scanEpic(), scanGog()])
-      return markDuplicates([...steam, ...epic, ...gog], loadGames().games)
+      const detected = await scanPcGames(regQuery, regQuerySubkeys)
+      return markDuplicates(detected, loadGames().games)
     } catch (err) {
       console.error('games:scan error:', err instanceof Error ? err.message : String(err))
       return []
@@ -1536,7 +1340,7 @@ app.whenReady().then(() => {
     if (typeof folderPath !== 'string' || !folderPath.trim()) return []
     if (!isAbsolute(folderPath) || !existsSync(folderPath)) return []
     try {
-      return markDuplicates(scanFolder(folderPath), loadGames().games)
+      return markDuplicates(scanSmartFolder(folderPath), loadGames().games)
     } catch {
       return []
     }
@@ -1556,6 +1360,8 @@ app.whenReady().then(() => {
       if (typeof p.steamGridDbApiKey === 'string') safe.steamGridDbApiKey = p.steamGridDbApiKey
       if (typeof p.minimizeOnLaunch === 'boolean') safe.minimizeOnLaunch = p.minimizeOnLaunch
       if (typeof p.autoBackupSaves === 'boolean') safe.autoBackupSaves = p.autoBackupSaves
+      if (typeof p.onboardingCompleted === 'boolean')
+        safe.onboardingCompleted = p.onboardingCompleted
       if (typeof p.gamesJsonPath === 'string')
         safe.gamesJsonPath = p.gamesJsonPath.trim() || undefined
       if (typeof p.firebase === 'object' && p.firebase !== null) {

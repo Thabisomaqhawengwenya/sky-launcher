@@ -21,6 +21,10 @@ export type GameEntry = {
   tags?: string[]
   /** True if a save-data folder path is configured for this game. */
   hasSavePath: boolean
+  /** True if the configured exe path no longer exists on disk. */
+  missingTarget?: boolean
+  /** True if this game has an executable path configured. */
+  hasExe?: boolean
 }
 
 export type LaunchResult = {
@@ -33,13 +37,17 @@ export type LibraryStatus = {
   games: GameEntry[]
   error?: string
   warnings: string[]
+  /** True when games.json is empty and initial PC onboarding hasn't been completed yet. */
+  isFirstRun?: boolean
 }
 
 export type ScanCandidate = {
   name: string
   exe?: string
   uri?: string
-  source: 'steam' | 'epic' | 'gog' | 'folder'
+  exeName?: string
+  engine?: string
+  source: 'steam' | 'epic' | 'gog' | 'xbox' | 'pc' | 'folder'
   alreadyInLibrary: boolean
 }
 
@@ -79,6 +87,7 @@ export type Settings = {
   minimizeOnLaunch?: boolean
   gamesJsonPath?: string
   autoBackupSaves?: boolean
+  onboardingCompleted?: boolean
   /** Firebase project configuration. Required for cloud sync and save backup. */
   firebase?: FirebaseConfig
 }

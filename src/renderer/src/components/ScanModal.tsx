@@ -11,16 +11,9 @@ const SOURCE_LABELS: Record<ScanCandidate['source'], string> = {
   steam: 'Steam',
   epic: 'Epic',
   gog: 'GOG',
+  xbox: 'Xbox',
+  pc: 'PC Games',
   folder: 'Folder'
-}
-
-const NON_GAME_PATTERN =
-  /vcredist|dxwebsetup|directx|dotnet|oalinst|redist|gdfinstall|gdftool|firewall|updater|unins|setup|install|crash|reporter|qtwebengine|pbsvc|uplaybrowser|yuzu-cmd|trainer|editor|config/i
-
-function isGameShortcut(item: ScanCandidate): boolean {
-  if (item.source !== 'folder') return true
-  const target = `${item.name} ${item.exe ?? ''}`
-  return !NON_GAME_PATTERN.test(target)
 }
 
 export function ScanModal({
@@ -33,28 +26,27 @@ export function ScanModal({
   const [scanning, setScanning] = useState(false)
   const [importing, setImporting] = useState(false)
   const [statusMessage, setStatusMessage] = useState(
-    'Scan Steam, Epic, and GOG automatically, or pick a folder on your laptop.'
+    'Auto-scan drives, Steam, Epic, GOG, and Xbox for main game executables, or pick a folder.'
   )
   const [error, setError] = useState('')
 
   const existingSet = new Set(existingNames.map((n) => n.trim().toLowerCase()))
 
   const applyResults = (items: ScanCandidate[], label: string): void => {
-    const filtered = items.filter(isGameShortcut)
-    setCandidates(filtered)
+    setCandidates(items)
     const nextSelected = new Set<number>()
-    filtered.forEach((item, idx) => {
+    items.forEach((item, idx) => {
       const already = item.alreadyInLibrary ?? existingSet.has(item.name.trim().toLowerCase())
       if (!already) {
         nextSelected.add(idx)
       }
     })
     setSelected(nextSelected)
-    if (filtered.length === 0) {
-      setStatusMessage(`No game shortcuts found from ${label}.`)
+    if (items.length === 0) {
+      setStatusMessage(`No main game executables found from ${label}.`)
     } else {
       setStatusMessage(
-        `Found ${filtered.length} ${filtered.length === 1 ? 'game' : 'games'} from ${label}. Choose which ones to add.`
+        `Found ${items.length} ${items.length === 1 ? 'game' : 'games'} from ${label}. Choose which ones to add.`
       )
     }
   }
@@ -63,7 +55,7 @@ export function ScanModal({
     if (!window.api) return
     setScanning(true)
     setError('')
-    setStatusMessage('Scanning Steam, Epic, and GOG...')
+    setStatusMessage('Scanning PC drives and stores for main game executables...')
     try {
       const items = await window.api.scanStores()
       applyResults(items, 'installed stores')
@@ -141,7 +133,7 @@ export function ScanModal({
     >
       <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>Scan laptop for games</h2>
+          <h2>Scan PC for games</h2>
           <button type="button" className="close-btn" onClick={onClose} aria-label="Close">
             Esc / B
           </button>
@@ -156,7 +148,7 @@ export function ScanModal({
             onClick={() => void handleScanStores()}
             disabled={scanning || importing}
           >
-            {scanning ? 'Scanning...' : 'Scan Steam, Epic & GOG'}
+            {scanning ? 'Scanning...' : 'Auto-scan PC for games'}
           </button>
           <button
             type="button"
@@ -211,7 +203,11 @@ export function ScanModal({
                         checked={isChecked}
                         onChange={() => toggleIndex(idx)}
                       />
-                      <span className="candidate-name">{item.name}</span>
+                      <div className="candidate-main">
+                        <span className="candidate-name">{item.name}</span>
+                        {item.exeName && <span className="candidate-exe">{item.exeName}</span>}
+                      </div>
+                      {item.engine && <span className="engine-badge">{item.engine}</span>}
                       <span className={`source-badge source-${item.source}`}>
                         {SOURCE_LABELS[item.source]}
                       </span>
