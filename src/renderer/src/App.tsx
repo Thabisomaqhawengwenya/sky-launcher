@@ -165,6 +165,7 @@ function App(): React.JSX.Element {
   const [missingOnly, setMissingOnly] = useState(false)
   const [onboardingSkipped, setOnboardingSkipped] = useState(false)
   const [smallIcons, setSmallIcons] = useState<Record<string, boolean>>({})
+  const [showcaseSmall, setShowcaseSmall] = useState<Record<string, boolean>>({})
   const [activeModal, setActiveModal] = useState<ActiveModal>('none')
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [modalActionIndex, setModalActionIndex] = useState(0)
@@ -742,6 +743,22 @@ function App(): React.JSX.Element {
       const res = await window.api.editGame(gameId, { exe: picked })
       if (!res.ok) {
         setLaunchError(res.error ?? 'Could not update executable path.')
+        return
+      }
+      setLaunchError('')
+      await loadLibrary(gameId)
+    },
+    [loadLibrary]
+  )
+
+  const pickGameArtwork = useCallback(
+    async (gameId: string) => {
+      if (!window.api) return
+      const picked = await window.api.pickCover()
+      if (!picked) return
+      const res = await window.api.editGame(gameId, { cover: picked })
+      if (!res.ok) {
+        setLaunchError(res.error ?? 'Could not update game image.')
         return
       }
       setLaunchError('')
@@ -1781,98 +1798,162 @@ function App(): React.JSX.Element {
             </div>
           </section>
 
-          {/* Lower-Left Hero Title & Play Hub */}
-          <section className="hero-hub">
-            <div className="hero-status-row">
-              {gamePlayRecord?.sessionStart && (
-                <span className="running-pill">
-                  <span className="running-dot" />
-                  Running
-                </span>
-              )}
-              {game?.missingTarget && (
-                <button
-                  type="button"
-                  className="missing-badge"
-                  onClick={() => game && void relocateGameExe(game.id)}
-                >
-                  Missing .exe · Relocate
-                </button>
-              )}
-              {filter !== 'all' && (
-                <button
-                  type="button"
-                  className="filter-active-chip"
-                  onClick={() => {
-                    setFilter('all')
-                    setIndex(0)
-                  }}
-                  title="Click to show all games"
-                >
-                  Filter: {filter === 'recent' ? 'Recent' : 'Favourites'} ×
-                </button>
-              )}
-            </div>
-            <h1 className="hero-title">{game?.name}</h1>
-
-            {launchError ? (
-              <div className="error-banner" role="alert">
-                <span>{launchError}</span>
-                <button type="button" className="inline-link" onClick={() => void openGamesFile()}>
-                  Open games.json
-                </button>
-              </div>
-            ) : (
-              <p className="hero-subtitle">
-                {gamePlayRecord
-                  ? `${formatDuration(gamePlayRecord.totalMs)} played · Last played ${formatLastPlayed(gamePlayRecord.lastPlayed)}`
-                  : 'Press Enter or A to start'}
-                {isFavorite ? ' · Favourite' : ''}
-              </p>
-            )}
-
-            {game?.tags && game.tags.length > 0 && (
-              <div className="hero-tags">
-                {game.tags.map((tag) => (
-                  <span key={tag} className="tag-chip">
-                    {tag}
+          {/* Lower-Left Hero Title & Play Hub + Right-Side Artwork Showcase */}
+          <div className="hero-stage-row">
+            <section className="hero-hub">
+              <div className="hero-status-row">
+                {gamePlayRecord?.sessionStart && (
+                  <span className="running-pill">
+                    <span className="running-dot" />
+                    Running
                   </span>
-                ))}
+                )}
+                {game?.missingTarget && (
+                  <button
+                    type="button"
+                    className="missing-badge"
+                    onClick={() => game && void relocateGameExe(game.id)}
+                  >
+                    Missing .exe · Relocate
+                  </button>
+                )}
+                {filter !== 'all' && (
+                  <button
+                    type="button"
+                    className="filter-active-chip"
+                    onClick={() => {
+                      setFilter('all')
+                      setIndex(0)
+                    }}
+                    title="Click to show all games"
+                  >
+                    Filter: {filter === 'recent' ? 'Recent' : 'Favourites'} ×
+                  </button>
+                )}
               </div>
-            )}
+              <h1 className="hero-title">{game?.name}</h1>
 
-            <div className="hero-actions">
-              <button
-                type="button"
-                className="play-pill"
-                onClick={() => void launch()}
-                disabled={launching}
+              {launchError ? (
+                <div className="error-banner" role="alert">
+                  <span>{launchError}</span>
+                  <button
+                    type="button"
+                    className="inline-link"
+                    onClick={() => void openGamesFile()}
+                  >
+                    Open games.json
+                  </button>
+                </div>
+              ) : (
+                <p className="hero-subtitle">
+                  {gamePlayRecord
+                    ? `${formatDuration(gamePlayRecord.totalMs)} played · Last played ${formatLastPlayed(gamePlayRecord.lastPlayed)}`
+                    : 'Press Enter or A to start'}
+                  {isFavorite ? ' · Favourite' : ''}
+                </p>
+              )}
+
+              {game?.tags && game.tags.length > 0 && (
+                <div className="hero-tags">
+                  {game.tags.map((tag) => (
+                    <span key={tag} className="tag-chip">
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="hero-actions">
+                <button
+                  type="button"
+                  className="play-pill"
+                  onClick={() => void launch()}
+                  disabled={launching}
+                >
+                  {launching ? 'Starting...' : 'Play'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    if (game) openGameHub(game.id)
+                  }}
+                >
+                  Details
+                </button>
+                <button
+                  type="button"
+                  className="more-circle"
+                  onClick={() => {
+                    setConfirmRemove(false)
+                    setActiveModal('game-options')
+                  }}
+                  title="Game options (Y)"
+                  aria-label="Game options"
+                >
+                  •••
+                </button>
+              </div>
+            </section>
+
+            {game && (
+              <aside
+                className={`hero-art-showcase ${
+                  backdropArt && showcaseSmall[game.id] ? 'is-emblem' : ''
+                } ${!backdropArt ? 'is-empty' : ''}`}
+                aria-label={`${game.name} artwork showcase`}
               >
-                {launching ? 'Starting...' : 'Play'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => {
-                  if (game) openGameHub(game.id)
-                }}
-              >
-                Details
-              </button>
-              <button
-                type="button"
-                className="more-circle"
-                onClick={() => {
-                  setConfirmRemove(false)
-                  setActiveModal('game-options')
-                }}
-                title="Game options (Y)"
-                aria-label="Game options"
-              >
-                •••
-              </button>
-            </div>
-          </section>
+                {backdropArt ? (
+                  <img
+                    key={game.id}
+                    src={backdropArt}
+                    alt={`${game.name} artwork`}
+                    draggable={false}
+                    onLoad={(e) => {
+                      const img = e.currentTarget
+                      const isSmall =
+                        img.naturalWidth > 0 && img.naturalWidth <= 280 && img.naturalHeight <= 280
+                      setShowcaseSmall((prev) =>
+                        prev[game.id] === isSmall ? prev : { ...prev, [game.id]: isSmall }
+                      )
+                    }}
+                  />
+                ) : (
+                  <div className="showcase-fallback">
+                    <svg
+                      width="52"
+                      height="52"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                      className="tile-fallback-icon"
+                    >
+                      <path
+                        d="M6.5 8.5h11a3.5 3.5 0 0 1 3.4 4.3l-.9 3.8a2.3 2.3 0 0 1-4.1.8l-1.5-2h-4.8l-1.5 2a2.3 2.3 0 0 1-4.1-.8l-.9-3.8A3.5 3.5 0 0 1 6.5 8.5Z"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                      />
+                      <path
+                        d="M8 11.5v3M6.5 13h3M15.5 12h.01M17.5 13.5h.01"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  className="showcase-edit-btn"
+                  onClick={() => void pickGameArtwork(game.id)}
+                  title="Choose image from PC"
+                >
+                  {backdropArt ? 'Change image' : 'Add image'}
+                </button>
+              </aside>
+            )}
+          </div>
         </main>
       )}
 

@@ -1,10 +1,11 @@
-import { app, shell, BrowserWindow, ipcMain, dialog, net, screen, nativeImage } from 'electron'
-import { join, dirname, extname, isAbsolute, basename } from 'path'
+import { app, shell, BrowserWindow, ipcMain, dialog, net, screen } from 'electron'
+import { join, dirname, extname, isAbsolute } from 'path'
 import { spawn, execFile, type ChildProcess } from 'child_process'
 import { existsSync, readFileSync, writeFileSync, mkdirSync, watch } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { autoUpdater } from 'electron-updater'
 import { scanPcGames, scanSmartFolder, type RawScanCandidate } from './gameScanner'
+import { clearLocalArtCache, findLocalFolderArt } from './localArt'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -126,42 +127,6 @@ const MIME: Record<string, string> = {
 
 function stripBom(raw: string): string {
   return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
-}
-
-const LOCAL_ART_BASES = ['cover', 'poster', 'folder', 'boxart', 'keyart']
-const LOCAL_ART_EXTS = ['.png', '.jpg', '.jpeg', '.webp']
-
-function findLocalFolderArt(exe: string | undefined): string | undefined {
-  if (!exe || !isAbsolute(exe)) return undefined
-  const dir = dirname(exe)
-  const exeBase = basename(exe, extname(exe))
-  const dirs = [dir]
-  const parent = dirname(dir)
-  if (parent && parent !== dir && dirname(parent) !== parent) dirs.push(parent)
-
-  const names = [...LOCAL_ART_BASES, exeBase]
-  for (const d of dirs) {
-    for (const base of names) {
-      for (const ext of LOCAL_ART_EXTS) {
-        const candidate = join(d, `${base}${ext}`)
-        const data = toDataUrl(candidate)
-        if (data) return data
-      }
-      const ico = join(d, `${base}.ico`)
-      if (existsSync(ico)) {
-        try {
-          const img = nativeImage.createFromPath(ico)
-          if (!img.isEmpty()) {
-            const { width, height } = img.getSize()
-            if (width >= 64 && height >= 64) return img.toDataURL()
-          }
-        } catch {
-          // ignore unreadable .ico
-        }
-      }
-    }
-  }
-  return undefined
 }
 
 const ART_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
@@ -541,12 +506,14 @@ function cachedArtPaths(id: string): { cover?: string; hero?: string } {
 
 async function toEntry(g: Game): Promise<GameEntry> {
   const cached = cachedArtPaths(g.id)
+  const userCover = toDataUrl(g.cover)
+  const localArt = findLocalFolderArt(g.exe)
   const cover: string | undefined =
-    toDataUrl(g.cover) ??
+    userCover ??
     toDataUrl(cached.cover) ??
-    findLocalFolderArt(g.exe) ??
+    localArt.cover ??
     (g.exe ? await exeIconDataUrl(g.exe) : undefined)
-  const hero: string | undefined = toDataUrl(cached.hero)
+  const hero: string | undefined = userCover ?? toDataUrl(cached.hero) ?? localArt.hero
 
   let autoColor: string | undefined
   if (!g.color && cover && cover.startsWith('data:')) {
@@ -1295,6 +1262,10 @@ app.whenReady().then(() => {
       }
       const result = validateEntry(merged, idx)
       if (typeof result === 'string') return { ok: false, error: result }
+      if (p.exe || p.cover) {
+        clearLocalArtCache(existing.exe)
+        if (typeof p.exe === 'string') clearLocalArtCache(p.exe)
+      }
       games[idx] = result
       saveGames(games)
       return { ok: true, game: await toEntry(result) }
