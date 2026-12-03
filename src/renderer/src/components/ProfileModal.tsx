@@ -2,12 +2,37 @@ import { useState } from 'react'
 import {
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut
 } from 'firebase/auth'
 import { auth } from '@lib/firebase'
 import type { AuthUser } from '../../../preload/index.d'
+
+function formatAuthError(err: unknown, fallback: string): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : ''
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email or password.'
+    case 'auth/email-already-in-use':
+      return 'An account with that email already exists.'
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters.'
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in window closed before completing authentication.'
+    case 'auth/network-request-failed':
+      return 'Network error while reaching Firebase. Check your internet connection.'
+    default:
+      return err instanceof Error && err.message ? err.message : fallback
+  }
+}
 
 type ProfileModalProps = {
   user: AuthUser | null
@@ -81,7 +106,7 @@ export function ProfileModal({ user, onSynced, onClose }: ProfileModalProps): Re
       setConfirmPassword('')
       setNotice('Signed in to Firebase.')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.')
+      setError(formatAuthError(err, 'Authentication failed.'))
     } finally {
       setBusy(false)
     }
@@ -92,10 +117,24 @@ export function ProfileModal({ user, onSynced, onClose }: ProfileModalProps): Re
     setError('')
     setNotice('')
     try {
-      await signInWithPopup(auth, new GoogleAuthProvider())
-      setNotice('Signed in with Google.')
+      if (window.api?.signInWithGoogle) {
+        setNotice('Opening your browser to continue with Google...')
+        const res = await window.api.signInWithGoogle()
+        if (!res.ok || (!res.idToken && !res.accessToken)) {
+          setNotice('')
+          setError(res.error ?? 'Google sign-in failed.')
+          return
+        }
+        const cred = GoogleAuthProvider.credential(res.idToken ?? null, res.accessToken ?? null)
+        await signInWithCredential(auth, cred)
+        setNotice('Signed in with Google.')
+      } else {
+        await signInWithPopup(auth, new GoogleAuthProvider())
+        setNotice('Signed in with Google.')
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google sign-in failed.')
+      setNotice('')
+      setError(formatAuthError(err, 'Google sign-in failed.'))
     } finally {
       setBusy(false)
     }
@@ -299,6 +338,7 @@ export function ProfileModal({ user, onSynced, onClose }: ProfileModalProps): Re
                   <span>{error}</span>
                 </div>
               )}
+              {notice && <div className="ok-box">{notice}</div>}
 
               <div className="sheet-footer">
                 <button type="submit" className="btn btn-primary" disabled={busy}>

@@ -5,6 +5,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, watch } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { autoUpdater } from 'electron-updater'
 import { scanPcGames, scanSmartFolder, type RawScanCandidate } from './gameScanner'
+import { signInWithGoogleDesktop } from './googleAuth'
 import { clearLocalArtCache, findLocalFolderArt } from './localArt'
 
 // ---------------------------------------------------------------------------
@@ -1746,6 +1747,11 @@ app.whenReady().then(() => {
     if (is.dev) return { ok: false, error: 'Cannot install updates in development mode.' }
     autoUpdater.quitAndInstall()
     return { ok: true }
+  })
+
+  ipcMain.handle('auth:google-signin', async () => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    return signInWithGoogleDesktop(win)
   })
 
   createWindow()

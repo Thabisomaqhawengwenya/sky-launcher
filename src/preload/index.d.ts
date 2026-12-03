@@ -224,6 +224,14 @@ declare global {
       checkForUpdates(): Promise<{ ok: boolean; version?: string; error?: string }>
       installUpdate(): Promise<LaunchResult>
 
+      // ── Auth ─────────────────────────────────────────────────────────────
+      signInWithGoogle(): Promise<{
+        ok: boolean
+        idToken?: string
+        accessToken?: string
+        error?: string
+      }>
+
       // ── Push event subscriptions ─────────────────────────────────────────
       onLibraryChanged(cb: () => void): () => void
       onArtProgress(cb: (event: ArtProgressEvent) => void): () => void

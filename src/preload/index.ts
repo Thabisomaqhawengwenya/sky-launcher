@@ -51,9 +51,12 @@ const api = {
   importLibrary: () => ipcRenderer.invoke('games:import'),
   importLibraryConfirm: (filePath: string) => ipcRenderer.invoke('games:import-confirm', filePath),
 
+  // ── Google Desktop Auth (system browser + loopback) ──────────────────────
+  signInWithGoogle: () => ipcRenderer.invoke('auth:google-signin'),
+
   // ── Firebase Auth (renderer-side via SDK) ──────────────────────────────
   // authSignIn / authSignUp / authSignOut / getAuthUser are handled in the
-  // renderer using the Firebase JS SDK directly — no IPC needed.
+  // renderer using the Firebase JS SDK directly — email/password needs no IPC.
 
   // ── Cloud sync ────────────────────────────────────────────────────────────
   syncProfile: (idToken: string, uid: string) =>
