@@ -42,5 +42,6 @@ publish:
   provider: github
   owner: Thabisomaqhawengwenya
   repo: sky-launcher
+  releaseType: release
 electronDownload:
   mirror: https://npmmirror.com/mirrors/electron/
