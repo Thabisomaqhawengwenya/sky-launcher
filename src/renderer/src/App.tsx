@@ -1455,19 +1455,27 @@ function App(): React.JSX.Element {
 
           <button
             type="button"
-            className={`profile-pill ${user || activePage === 'profile' ? 'signed-in' : ''}`}
+            className={`profile-pill ${user ? 'signed-in' : ''} ${activePage === 'profile' ? 'is-active' : ''}`}
             onClick={() => setActivePage((prev) => (prev === 'profile' ? 'home' : 'profile'))}
             title={`${playerProfile.gamertag} #${playerProfile.tagNumber}${user ? ` — ${user.email}` : ''}`}
             aria-label="Player profile and achievements"
           >
-            {playerProfile.avatarDataUrl && (
-              <img src={playerProfile.avatarDataUrl} alt="" className="profile-pill-avatar" />
-            )}
-            <span
-              className={`profile-pill-dot ${playerProfile.presence === 'offline' ? 'offline' : ''}`}
-            />
-            <span>{playerProfile.gamertag}</span>
+            <span className="profile-pill-avatar-wrap">
+              {playerProfile.avatarDataUrl ? (
+                <img src={playerProfile.avatarDataUrl} alt="" className="profile-pill-avatar" />
+              ) : (
+                <span className="profile-pill-avatar-fallback" aria-hidden="true">
+                  {(playerProfile.gamertag.trim()[0] || 'P').toUpperCase()}
+                </span>
+              )}
+              <span
+                className={`profile-pill-dot ${playerProfile.presence === 'offline' ? 'offline' : ''}`}
+              />
+            </span>
+            <span className="profile-pill-name">{playerProfile.gamertag}</span>
           </button>
+
+          <span className="topbar-divider" aria-hidden="true" />
 
           <span className="clock">{clock}</span>
         </div>
