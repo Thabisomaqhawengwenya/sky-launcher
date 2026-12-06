@@ -54,6 +54,17 @@ const api = {
   // ── Google Desktop Auth (system browser + loopback) ──────────────────────
   signInWithGoogle: () => ipcRenderer.invoke('auth:google-signin'),
 
+  // ── Player Profile & Achievements ────────────────────────────────────────
+  getProfile: () => ipcRenderer.invoke('profile:get'),
+  updateProfile: (patch: unknown) => ipcRenderer.invoke('profile:update', patch),
+  pickProfileAvatar: () => ipcRenderer.invoke('profile:pick-avatar'),
+  pickProfileBanner: () => ipcRenderer.invoke('profile:pick-banner'),
+  openSocialUrl: (url: string) => ipcRenderer.invoke('profile:open-social', url),
+  getAchievements: (opts?: { signedIn?: boolean }) => ipcRenderer.invoke('achievements:get', opts),
+  addCustomAchievement: (input: unknown) => ipcRenderer.invoke('achievements:add-custom', input),
+  toggleCustomAchievement: (id: string) => ipcRenderer.invoke('achievements:toggle-custom', id),
+  removeCustomAchievement: (id: string) => ipcRenderer.invoke('achievements:remove-custom', id),
+
   // ── Firebase Auth (renderer-side via SDK) ──────────────────────────────
   // authSignIn / authSignUp / authSignOut / getAuthUser are handled in the
   // renderer using the Firebase JS SDK directly — email/password needs no IPC.
@@ -115,6 +126,12 @@ const api = {
     const handler = (_e: Electron.IpcRendererEvent, info: { version: string }): void => cb(info)
     ipcRenderer.on('update:downloaded', handler)
     return () => ipcRenderer.removeListener('update:downloaded', handler)
+  },
+
+  onAchievementUnlocked: (cb: (item: unknown) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, item: unknown): void => cb(item)
+    ipcRenderer.on('achievement:unlocked', handler)
+    return () => ipcRenderer.removeListener('achievement:unlocked', handler)
   }
 }
 

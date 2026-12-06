@@ -112,6 +112,59 @@ export type PlayStats = {
   lastPlayed: string
 }
 
+export type SocialPlatform = 'steam' | 'twitch' | 'discord' | 'reddit' | 'youtube' | 'xbox' | 'epic'
+
+export type SocialLink = {
+  platform: SocialPlatform
+  label: string
+  url: string
+}
+
+export type PlayerProfile = {
+  gamertag: string
+  tagNumber: string
+  handle: string
+  presence: 'online' | 'offline'
+  bio: string
+  clubs: string[]
+  avatarDataUrl?: string
+  bannerDataUrl?: string
+  socialLinks: SocialLink[]
+}
+
+export type PlayerProfilePatch = Partial<Omit<PlayerProfile, 'avatarDataUrl' | 'bannerDataUrl'>>
+
+export type AchievementItem = {
+  id: string
+  title: string
+  description: string
+  points: number
+  unlocked: boolean
+  unlockedAt?: string
+  category: 'game' | 'milestone' | 'custom'
+  gameId?: string
+  gameName?: string
+  icon?: string
+  progress?: number
+  progressLabel?: string
+}
+
+export type AchievementsSummary = {
+  totalPoints: number
+  earnedPoints: number
+  unlockedCount: number
+  totalCount: number
+  items: AchievementItem[]
+}
+
+export type CustomAchievementInput = {
+  title: string
+  description?: string
+  gameId?: string
+  gameName?: string
+  points?: number
+}
+
 export type ArtProgressEvent = {
   id: string
   name: string
@@ -232,6 +285,29 @@ declare global {
         error?: string
       }>
 
+      // ── Player Profile & Achievements ─────────────────────────────────────
+      getProfile(): Promise<PlayerProfile>
+      updateProfile(
+        patch: PlayerProfilePatch
+      ): Promise<{ ok: boolean; profile?: PlayerProfile; error?: string }>
+      pickProfileAvatar(): Promise<{
+        ok: boolean
+        profile?: PlayerProfile
+        canceled?: boolean
+        error?: string
+      }>
+      pickProfileBanner(): Promise<{
+        ok: boolean
+        profile?: PlayerProfile
+        canceled?: boolean
+        error?: string
+      }>
+      openSocialUrl(url: string): Promise<LaunchResult>
+      getAchievements(opts?: { signedIn?: boolean }): Promise<AchievementsSummary>
+      addCustomAchievement(input: CustomAchievementInput): Promise<LaunchResult>
+      toggleCustomAchievement(id: string): Promise<LaunchResult>
+      removeCustomAchievement(id: string): Promise<LaunchResult>
+
       // ── Push event subscriptions ─────────────────────────────────────────
       onLibraryChanged(cb: () => void): () => void
       onArtProgress(cb: (event: ArtProgressEvent) => void): () => void
@@ -240,6 +316,7 @@ declare global {
       onGameCrashed(cb: (id: string) => void): () => void
       onUpdateAvailable(cb: (info: { version: string }) => void): () => void
       onUpdateDownloaded(cb: (info: { version: string }) => void): () => void
+      onAchievementUnlocked(cb: (item: AchievementItem) => void): () => void
     }
   }
 }

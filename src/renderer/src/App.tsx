@@ -1,15 +1,19 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  AchievementItem,
+  AchievementsSummary,
   ArtProgressEvent,
   AuthUser,
   GameEntry,
   LibraryStatus,
   PlayStats,
+  PlayerProfile,
   PlaytimeMap
 } from '../../preload/index.d'
 import { GameFormModal } from './components/GameFormModal'
 import { GameHubView } from './components/GameHubView'
 import { OnboardingView } from './components/OnboardingView'
+import { PlayerProfileView } from './components/PlayerProfileView'
 import { ScanModal } from './components/ScanModal'
 import { SettingsModal, type UiPreferences } from './components/SettingsModal'
 import { StatsView } from './components/StatsView'
@@ -18,7 +22,7 @@ const ProfileModal = lazy(() =>
   import('./components/ProfileModal').then((m) => ({ default: m.ProfileModal }))
 )
 
-type ActivePage = 'home' | 'library' | 'stats' | 'hub'
+type ActivePage = 'home' | 'library' | 'stats' | 'hub' | 'profile'
 type LibrarySort = 'az' | 'most-played' | 'recent'
 type ActiveModal = 'none' | 'settings' | 'profile' | 'game-options' | 'add' | 'edit' | 'scan'
 type LibraryFilter = 'all' | 'recent' | 'favorites'
@@ -160,6 +164,17 @@ function App(): React.JSX.Element {
   )
   const [gameStats, setGameStats] = useState<PlayStats | null>(null)
   const [activePage, setActivePage] = useState<ActivePage>('home')
+  const [playerProfile, setPlayerProfile] = useState<PlayerProfile>({
+    gamertag: 'Player',
+    tagNumber: '800',
+    handle: '',
+    presence: 'online',
+    bio: '',
+    clubs: [],
+    socialLinks: []
+  })
+  const [achievements, setAchievements] = useState<AchievementsSummary | null>(null)
+  const [unlockedToast, setUnlockedToast] = useState<AchievementItem | null>(null)
   const [selectedTag, setSelectedTag] = useState('all')
   const [librarySort, setLibrarySort] = useState<LibrarySort>('az')
   const [missingOnly, setMissingOnly] = useState(false)
@@ -175,6 +190,7 @@ function App(): React.JSX.Element {
 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const allGames = useMemo(() => status?.games ?? [], [status])
   const warnings = status?.warnings ?? []
@@ -358,6 +374,44 @@ function App(): React.JSX.Element {
     }
   }, [])
 
+  const refreshAchievements = useCallback(async () => {
+    if (!window.api) return
+    try {
+      const summary = await window.api.getAchievements({ signedIn: Boolean(user) })
+      setAchievements(summary)
+    } catch {
+      // Ignore non-critical achievement errors
+    }
+  }, [user])
+
+  useEffect(() => {
+    if (!window.api) return
+    let active = true
+    window.api
+      .getProfile()
+      .then((p) => {
+        if (active) setPlayerProfile(p)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!window.api) return
+    let active = true
+    window.api
+      .getAchievements({ signedIn: Boolean(user) })
+      .then((summary) => {
+        if (active) setAchievements(summary)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [user, allGames.length, playtime])
+
   useEffect(() => {
     if (!window.api) return
     const cleanups = [
@@ -383,10 +437,17 @@ function App(): React.JSX.Element {
       }),
       window.api.onUpdateDownloaded((info) => {
         setUpdateNotice({ version: info.version, downloaded: true })
+      }),
+      window.api.onAchievementUnlocked((item) => {
+        setUnlockedToast(item)
+        playUiSound('confirm', latest.current.soundEnabled)
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+        toastTimerRef.current = setTimeout(() => setUnlockedToast(null), 5500)
       })
     ]
     return () => {
       for (const unsub of cleanups) unsub()
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     }
   }, [loadLibrary, refreshPlaytime])
 
@@ -1193,12 +1254,18 @@ function App(): React.JSX.Element {
 
           <button
             type="button"
-            className={`profile-pill ${user ? 'signed-in' : ''}`}
-            onClick={() => setActiveModal('profile')}
-            title={user ? `${user.email} — Account & Cloud Saves` : 'Sign in / Create account'}
-            aria-label="Player profile"
+            className={`profile-pill ${user || activePage === 'profile' ? 'signed-in' : ''}`}
+            onClick={() => setActivePage((prev) => (prev === 'profile' ? 'home' : 'profile'))}
+            title={`${playerProfile.gamertag} #${playerProfile.tagNumber}${user ? ` — ${user.email}` : ''}`}
+            aria-label="Player profile and achievements"
           >
-            {user ? user.email.slice(0, 2).toUpperCase() : 'Sign in'}
+            {playerProfile.avatarDataUrl && (
+              <img src={playerProfile.avatarDataUrl} alt="" className="profile-pill-avatar" />
+            )}
+            <span
+              className={`profile-pill-dot ${playerProfile.presence === 'offline' ? 'offline' : ''}`}
+            />
+            <span>{playerProfile.gamertag}</span>
           </button>
 
           <span className="clock">{clock}</span>
@@ -1239,6 +1306,20 @@ function App(): React.JSX.Element {
             setOnboardingSkipped(true)
             setActiveModal('add')
           }}
+        />
+      ) : activePage === 'profile' ? (
+        <PlayerProfileView
+          profile={playerProfile}
+          user={user}
+          games={allGames}
+          playtime={playtime}
+          achievements={achievements}
+          onBack={() => setActivePage('home')}
+          onOpenSettings={() => setActiveModal('settings')}
+          onOpenAccountModal={() => setActiveModal('profile')}
+          onSelectGame={openGameHub}
+          onProfileUpdated={(next) => setPlayerProfile(next)}
+          onRefreshAchievements={refreshAchievements}
         />
       ) : activePage === 'hub' && game ? (
         <GameHubView
@@ -2202,6 +2283,23 @@ function App(): React.JSX.Element {
             await loadLibrary()
           }}
         />
+      )}
+
+      {unlockedToast && (
+        <button
+          type="button"
+          className="ach-toast"
+          onClick={() => {
+            setUnlockedToast(null)
+            setActivePage('profile')
+          }}
+        >
+          <span className="gamerscore-badge">G</span>
+          <span className="ach-toast-text">
+            <strong>Achievement unlocked · +{unlockedToast.points}G</strong>
+            <span>{unlockedToast.title}</span>
+          </span>
+        </button>
       )}
     </div>
   )

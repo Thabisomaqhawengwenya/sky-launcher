@@ -7,6 +7,20 @@ import { autoUpdater } from 'electron-updater'
 import { scanPcGames, scanSmartFolder, type RawScanCandidate } from './gameScanner'
 import { signInWithGoogleDesktop } from './googleAuth'
 import { clearLocalArtCache, findLocalFolderArt } from './localArt'
+import {
+  loadPlayerProfile,
+  saveProfileImage,
+  updatePlayerProfile,
+  type PlayerProfile
+} from './profile'
+import {
+  addCustomAchievement,
+  computeAchievements,
+  removeCustomAchievement,
+  toggleCustomAchievement,
+  type AchievementItem,
+  type AchievementsSummary
+} from './achievements'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1129,7 +1143,23 @@ app.whenReady().then(() => {
           child.once('exit', () => {
             recordSessionEnd(id)
             hidePillWindow()
-            BrowserWindow.getAllWindows()[0]?.webContents.send('playtime:updated', id)
+            const mainWin = BrowserWindow.getAllWindows()[0]
+            mainWin?.webContents.send('playtime:updated', id)
+            try {
+              const { newlyUnlocked } = computeAchievements(
+                loadGames().games,
+                loadPlaytime(),
+                loadPlayerProfile(),
+                false
+              )
+              for (const ach of newlyUnlocked) {
+                if (mainWin && !mainWin.isDestroyed()) {
+                  mainWin.webContents.send('achievement:unlocked', ach)
+                }
+              }
+            } catch {
+              // Ignore non-critical achievement broadcast errors
+            }
           })
           void earlyExitPromise.then((crashed) => {
             if (crashed) {
@@ -1583,17 +1613,33 @@ app.whenReady().then(() => {
     if (typeof p.uid !== 'string' || !p.uid) return { ok: false, error: 'No uid provided.' }
 
     const settings = loadSettings()
-    if (!settings.firebase?.projectId)
-      return { ok: false, error: 'Firebase project not configured.' }
+    const projectId = settings.firebase?.projectId || 'sky-launcher-q847'
 
     const { games } = loadGames()
     const playtime = loadPlaytime()
+    const playerProfile = loadPlayerProfile()
+    const { summary: achSummary } = computeAchievements(games, playtime, playerProfile, true)
 
     const profile: Record<string, unknown> = {
       updatedAt: new Date().toISOString(),
       gameCount: games.length,
       gameIds: games.map((g) => g.id),
       playtime: JSON.stringify(playtime),
+      playerProfile: JSON.stringify({
+        gamertag: playerProfile.gamertag,
+        tagNumber: playerProfile.tagNumber,
+        handle: playerProfile.handle,
+        presence: playerProfile.presence,
+        bio: playerProfile.bio,
+        clubs: playerProfile.clubs,
+        socialLinks: playerProfile.socialLinks
+      }),
+      gamerscore: JSON.stringify({
+        earnedPoints: achSummary.earnedPoints,
+        totalPoints: achSummary.totalPoints,
+        unlockedCount: achSummary.unlockedCount,
+        totalCount: achSummary.totalCount
+      }),
       settings: JSON.stringify({
         minimizeOnLaunch: settings.minimizeOnLaunch,
         autoBackupSaves: settings.autoBackupSaves
@@ -1612,12 +1658,7 @@ app.whenReady().then(() => {
     }
     profile.games = JSON.stringify(gamesData)
 
-    const ok = await firestoreWrite(
-      settings.firebase.projectId,
-      `users/${p.uid}/profile/data`,
-      profile,
-      p.idToken
-    )
+    const ok = await firestoreWrite(projectId, `users/${p.uid}/profile/data`, profile, p.idToken)
     return ok
       ? { ok: true }
       : { ok: false, error: 'Firestore write failed. Check your Firebase config.' }
@@ -1752,6 +1793,109 @@ app.whenReady().then(() => {
   ipcMain.handle('auth:google-signin', async () => {
     const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
     return signInWithGoogleDesktop(win)
+  })
+
+  // ── Player Profile & Achievements ─────────────────────────────────────────
+
+  const broadcastNewAchievements = (items: AchievementItem[]): void => {
+    if (items.length === 0) return
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        for (const item of items) win.webContents.send('achievement:unlocked', item)
+      }
+    }
+  }
+
+  ipcMain.handle('profile:get', () => loadPlayerProfile())
+
+  ipcMain.handle('profile:update', (_e, patch: unknown) => {
+    if (typeof patch !== 'object' || patch === null) return { ok: false, error: 'Invalid patch.' }
+    try {
+      const profile = updatePlayerProfile(patch as Record<string, unknown>)
+      return { ok: true, profile }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  const pickAndSaveProfileImg = async (
+    kind: 'avatar' | 'banner'
+  ): Promise<{ ok: boolean; profile?: PlayerProfile; canceled?: boolean; error?: string }> => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const result = await dialog.showOpenDialog(win, {
+      title: kind === 'avatar' ? 'Select profile picture' : 'Select profile banner',
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+    })
+    if (result.canceled || result.filePaths.length === 0) return { ok: false, canceled: true }
+    try {
+      const profile = saveProfileImage(kind, result.filePaths[0])
+      return { ok: true, profile }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  ipcMain.handle('profile:pick-avatar', () => pickAndSaveProfileImg('avatar'))
+  ipcMain.handle('profile:pick-banner', () => pickAndSaveProfileImg('banner'))
+
+  ipcMain.handle('profile:open-social', async (_e, url: unknown): Promise<LaunchResult> => {
+    if (typeof url !== 'string' || !/^https:\/\//i.test(url.trim())) {
+      return { ok: false, error: 'Only https:// links are allowed.' }
+    }
+    try {
+      await shell.openExternal(url.trim())
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle('achievements:get', (_e, opts: unknown): AchievementsSummary => {
+    const signedIn =
+      typeof opts === 'object' &&
+      opts !== null &&
+      Boolean((opts as { signedIn?: unknown }).signedIn)
+    const { summary, newlyUnlocked } = computeAchievements(
+      loadGames().games,
+      loadPlaytime(),
+      loadPlayerProfile(),
+      signedIn
+    )
+    broadcastNewAchievements(newlyUnlocked)
+    return summary
+  })
+
+  ipcMain.handle('achievements:add-custom', (_e, input: unknown): LaunchResult => {
+    if (typeof input !== 'object' || input === null) return { ok: false, error: 'Invalid input.' }
+    const p = input as Record<string, unknown>
+    if (typeof p.title !== 'string' || !p.title.trim()) {
+      return { ok: false, error: 'Enter an achievement title.' }
+    }
+    try {
+      addCustomAchievement({
+        title: p.title,
+        description: typeof p.description === 'string' ? p.description : undefined,
+        gameId: typeof p.gameId === 'string' ? p.gameId : undefined,
+        gameName: typeof p.gameName === 'string' ? p.gameName : undefined,
+        points: typeof p.points === 'number' ? p.points : undefined
+      })
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle('achievements:toggle-custom', (_e, id: unknown): LaunchResult => {
+    if (typeof id !== 'string' || !id.trim()) return { ok: false, error: 'Invalid id.' }
+    const ok = toggleCustomAchievement(id)
+    return ok ? { ok: true } : { ok: false, error: 'Custom achievement not found.' }
+  })
+
+  ipcMain.handle('achievements:remove-custom', (_e, id: unknown): LaunchResult => {
+    if (typeof id !== 'string' || !id.trim()) return { ok: false, error: 'Invalid id.' }
+    const ok = removeCustomAchievement(id)
+    return ok ? { ok: true } : { ok: false, error: 'Custom achievement not found.' }
   })
 
   createWindow()
