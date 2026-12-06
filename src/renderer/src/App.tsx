@@ -14,6 +14,7 @@ import type {
 import { ArtworkPickerModal } from './components/ArtworkPickerModal'
 import { GameFormModal } from './components/GameFormModal'
 import { GameHubView } from './components/GameHubView'
+import { LegalModal } from './components/LegalModal'
 import { OnboardingView } from './components/OnboardingView'
 import { PlayerProfileView } from './components/PlayerProfileView'
 import { ScanModal } from './components/ScanModal'
@@ -27,7 +28,7 @@ const ProfileModal = lazy(() =>
 type ActivePage = 'home' | 'library' | 'stats' | 'hub' | 'profile'
 type LibrarySort = 'az' | 'most-played' | 'recent'
 type ActiveModal =
-  'none' | 'settings' | 'profile' | 'game-options' | 'add' | 'edit' | 'scan' | 'artwork'
+  'none' | 'settings' | 'profile' | 'game-options' | 'add' | 'edit' | 'scan' | 'artwork' | 'legal'
 type LibraryFilter = 'all' | 'recent' | 'favorites'
 type GameCollection = {
   id: string
@@ -2587,6 +2588,7 @@ function App(): React.JSX.Element {
           user={user}
           onUpdatePrefs={handleUpdatePrefs}
           onOpenProfile={() => setActiveModal('profile')}
+          onOpenLegal={() => setActiveModal('legal')}
           onOpenGamesFile={openGamesFile}
           onReloadLibrary={loadLibrary}
           onClose={closeModal}
@@ -2638,6 +2640,9 @@ function App(): React.JSX.Element {
           onUpdated={(gameId) => loadLibrary(gameId)}
         />
       )}
+
+      {/* Terms, Anti-Piracy & Privacy Policies Modal */}
+      {activeModal === 'legal' && <LegalModal onClose={closeModal} />}
 
       {unlockedToast && (
         <button

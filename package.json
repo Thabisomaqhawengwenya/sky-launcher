@@ -1,6 +1,6 @@
 {
   "name": "sky-launcher",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "Console-style game launcher for Windows — PS5/Xbox-style UI for your PC games.",
   "main": "./out/main/index.js",
   "author": "Maqhawe T Ngwenya",

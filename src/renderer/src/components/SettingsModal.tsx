@@ -21,6 +21,7 @@ type SettingsModalProps = {
   user: AuthUser | null
   onUpdatePrefs: (patch: Partial<UiPreferences>) => void
   onOpenProfile: () => void
+  onOpenLegal: () => void
   onOpenGamesFile: () => Promise<void>
   onReloadLibrary: () => Promise<void>
   onClose: () => void
@@ -32,6 +33,7 @@ export function SettingsModal({
   user,
   onUpdatePrefs,
   onOpenProfile,
+  onOpenLegal,
   onOpenGamesFile,
   onReloadLibrary,
   onClose
@@ -574,6 +576,18 @@ export function SettingsModal({
                     onClick={() => void handleCheckUpdates()}
                   >
                     {checkingUpdate ? 'Checking...' : 'Check for updates'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="sheet-row">
+                <span className="sheet-label">Legal &amp; Policies</span>
+                <div className="sheet-file-bar">
+                  <span className="sheet-file-name">
+                    Terms &amp; Conditions, Anti-Piracy &amp; Privacy Policy
+                  </span>
+                  <button type="button" className="sheet-browse-btn" onClick={onOpenLegal}>
+                    Read policies
                   </button>
                 </div>
               </div>
