@@ -1,4 +1,5 @@
-import type { GameEntry, PlaytimeMap } from '../../../preload/index.d'
+import { useEffect, useState } from 'react'
+import type { DuplicateGroup, GameEntry, PlaytimeMap } from '../../../preload/index.d'
 
 type StatsViewProps = {
   games: GameEntry[]
@@ -7,6 +8,7 @@ type StatsViewProps = {
   onRelocateExe: (gameId: string) => Promise<void>
   onOpenScan: () => void
   onFetchMissingArt: () => Promise<void>
+  onLibraryChanged: () => Promise<void>
 }
 
 function formatTotalHours(totalMs: number): string {
@@ -32,8 +34,39 @@ export function StatsView({
   onSelectGame,
   onRelocateExe,
   onOpenScan,
-  onFetchMissingArt
+  onFetchMissingArt,
+  onLibraryChanged
 }: StatsViewProps): React.JSX.Element {
+  const [duplicates, setDuplicates] = useState<DuplicateGroup[]>([])
+  const [mergingId, setMergingId] = useState('')
+
+  useEffect(() => {
+    let active = true
+    if (!window.api?.findDuplicates) return
+    window.api
+      .findDuplicates()
+      .then((res) => {
+        if (active) setDuplicates(res.groups)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [games.length])
+
+  const handleMergeGroup = async (group: DuplicateGroup): Promise<void> => {
+    if (!window.api?.mergeDuplicate || group.games.length < 2) return
+    const keep = group.games[0]
+    setMergingId(keep.id)
+    try {
+      for (let i = 1; i < group.games.length; i++) {
+        await window.api.mergeDuplicate(keep.id, group.games[i].id)
+      }
+      await onLibraryChanged()
+    } finally {
+      setMergingId('')
+    }
+  }
   const totalMs = games.reduce((sum, g) => sum + (playtime[g.id]?.totalMs ?? 0), 0)
   const playedGames = games.filter((g) => (playtime[g.id]?.totalMs ?? 0) > 0)
   const missingGames = games.filter((g) => g.missingTarget)
@@ -115,6 +148,44 @@ export function StatsView({
                 </button>
               </div>
             ))}
+          </div>
+        </section>
+      )}
+
+      {duplicates.length > 0 && (
+        <section className="hub-card danger-card" style={{ marginBottom: 16 }}>
+          <div className="hub-head">
+            <h3>Duplicate entries ({duplicates.length})</h3>
+            <span className="pill warn">Merge & keep stats</span>
+          </div>
+          <p className="muted-sm">
+            Multiple entries share the same title or install folder. Merging combines their
+            playtime, notes, tags, and custom artwork into the primary entry.
+          </p>
+          <div className="duplicate-list">
+            {duplicates.map((group) => {
+              const keep = group.games[0]
+              if (!keep) return null
+              const extras = group.games.slice(1)
+              return (
+                <div key={`${group.reason}-${keep.id}`} className="duplicate-row">
+                  <div>
+                    <strong>{keep.name}</strong>
+                    <span className="muted-sm">
+                      {extras.length} duplicate{extras.length === 1 ? '' : 's'} ({group.reason})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={mergingId === keep.id}
+                    onClick={() => void handleMergeGroup(group)}
+                  >
+                    {mergingId === keep.id ? 'Merging...' : `Merge into ${keep.name}`}
+                  </button>
+                </div>
+              )
+            })}
           </div>
         </section>
       )}

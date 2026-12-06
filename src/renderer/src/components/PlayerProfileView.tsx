@@ -21,6 +21,7 @@ type PlayerProfileViewProps = {
   onSelectGame: (gameId: string) => void
   onProfileUpdated: (next: PlayerProfile) => void
   onRefreshAchievements: () => Promise<void>
+  onReloadLibrary?: () => Promise<void>
 }
 
 type ProfileTab = 'about' | 'achievements' | 'account'
@@ -101,7 +102,8 @@ export function PlayerProfileView({
   onOpenAccountModal,
   onSelectGame,
   onProfileUpdated,
-  onRefreshAchievements
+  onRefreshAchievements,
+  onReloadLibrary
 }: PlayerProfileViewProps): React.JSX.Element {
   const [tab, setTab] = useState<ProfileTab>('about')
   const [editing, setEditing] = useState(false)
@@ -267,6 +269,35 @@ export function PlayerProfileView({
       await onRefreshAchievements()
     } catch {
       setErrorMsg('Cloud sync failed.')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const handleRestoreCloud = async (): Promise<void> => {
+    if (!window.api) return
+    setSyncing(true)
+    setErrorMsg('')
+    setStatusMsg('')
+    try {
+      const { auth } = await import('@lib/firebase')
+      if (!auth.currentUser) {
+        onOpenAccountModal()
+        return
+      }
+      const idToken = await auth.currentUser.getIdToken()
+      const res = await window.api.restoreProfileFromCloud(idToken, auth.currentUser.uid)
+      if (!res.ok) {
+        setErrorMsg(res.error ?? 'Cloud restore failed.')
+        return
+      }
+      const freshProfile = await window.api.getProfile()
+      onProfileUpdated(freshProfile)
+      if (onReloadLibrary) await onReloadLibrary()
+      await onRefreshAchievements()
+      setStatusMsg('Profile, playtime, and personal metadata restored from Firestore.')
+    } catch {
+      setErrorMsg('Cloud restore failed.')
     } finally {
       setSyncing(false)
     }
@@ -894,6 +925,14 @@ export function PlayerProfileView({
                     onClick={() => void handleSyncCloud()}
                   >
                     {syncing ? 'Syncing...' : 'Sync profile & Gamerscore now'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={syncing}
+                    onClick={() => void handleRestoreCloud()}
+                  >
+                    Restore from cloud
                   </button>
                   <button type="button" className="btn btn-secondary" onClick={onOpenAccountModal}>
                     Manage account

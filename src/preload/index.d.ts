@@ -11,6 +11,8 @@ export type GameEntry = {
   cover?: string
   /** Base64 data URL — wide landscape art for the backdrop (SteamGridDB hero). */
   hero?: string
+  /** Base64 data URL — transparent logo image (SteamGridDB logo). */
+  logo?: string
   /** User-set accent colour. */
   color?: string
   /** Dominant colour auto-extracted from cover art when no user colour is set. */
@@ -88,8 +90,21 @@ export type Settings = {
   gamesJsonPath?: string
   autoBackupSaves?: boolean
   onboardingCompleted?: boolean
+  watchedFolders?: string[]
   /** Firebase project configuration. Required for cloud sync and save backup. */
   firebase?: FirebaseConfig
+}
+
+export type ArtSearchItem = {
+  url: string
+  thumb: string
+  width: number
+  height: number
+}
+
+export type DuplicateGroup = {
+  reason: string
+  games: Array<{ id: string; name: string; totalMs: number }>
 }
 
 export type PlayRecord = {
@@ -201,6 +216,7 @@ declare global {
 
       // ── Launch + reveal ──────────────────────────────────────────────────
       launchGame(id: string): Promise<LaunchResult>
+      stopGame(id: string): Promise<LaunchResult>
       openGamesFile(): Promise<void>
       revealGame(id: string): Promise<LaunchResult>
 
@@ -219,6 +235,9 @@ declare global {
       // ── Scanning ────────────────────────────────────────────────────────
       scanStores(): Promise<ScanCandidate[]>
       scanFolder(folderPath: string): Promise<ScanCandidate[]>
+      scanWatchedFolders(): Promise<ScanCandidate[]>
+      findDuplicates(): Promise<{ groups: DuplicateGroup[] }>
+      mergeDuplicate(keepId: string, removeId: string): Promise<LaunchResult>
 
       // ── Settings ────────────────────────────────────────────────────────
       /** Returns settings excluding auth tokens — those never leave main. */
@@ -230,6 +249,11 @@ declare global {
       // ── Cover art ───────────────────────────────────────────────────────
       fetchArt(id: string): Promise<WriteResult>
       fetchArtAll(): Promise<{ ok: boolean; queued: number }>
+      searchArt(
+        id: string,
+        kind: 'cover' | 'hero' | 'logo'
+      ): Promise<{ ok: boolean; items: ArtSearchItem[]; error?: string }>
+      applyArt(id: string, kind: 'cover' | 'hero' | 'logo', url: string): Promise<WriteResult>
 
       // ── Play time ───────────────────────────────────────────────────────
       getPlaytime(id: string): Promise<PlayRecord | null>
@@ -262,6 +286,10 @@ declare global {
        * Never syncs exe paths, save paths, or the SteamGridDB API key.
        */
       syncProfile(idToken: string, uid: string): Promise<LaunchResult>
+      restoreProfileFromCloud(
+        idToken: string,
+        uid: string
+      ): Promise<{ ok: boolean; restoredGames?: number; error?: string }>
       /**
        * Zip the game's save folder and upload it to Firebase Storage.
        * The game must have a savePath set. Requires the user's idToken.

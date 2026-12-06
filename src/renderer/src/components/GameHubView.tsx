@@ -5,14 +5,17 @@ type GameHubViewProps = {
   game: GameEntry
   playRecord?: PlayRecord
   stats: PlayStats | null
+  liveSessionLabel: string
   isFavorite: boolean
   launching: boolean
   fetchingArt: boolean
   saveBusy: boolean
   onBack: () => void
   onLaunch: () => Promise<void>
+  onStopGame: () => Promise<void>
   onToggleFavorite: () => void
   onFetchArt: () => Promise<void>
+  onOpenArtworkPicker: () => void
   onRevealGame: () => Promise<void>
   onEditGame: () => void
   onRelocateExe: () => Promise<void>
@@ -41,14 +44,17 @@ export function GameHubView({
   game,
   playRecord,
   stats,
+  liveSessionLabel,
   isFavorite,
   launching,
   fetchingArt,
   saveBusy,
   onBack,
   onLaunch,
+  onStopGame,
   onToggleFavorite,
   onFetchArt,
+  onOpenArtworkPicker,
   onRevealGame,
   onEditGame,
   onRelocateExe,
@@ -133,7 +139,7 @@ export function GameHubView({
             {playRecord?.sessionStart && (
               <span className="running-pill">
                 <span className="running-dot" />
-                Running
+                {liveSessionLabel || 'Running'}
               </span>
             )}
           </div>
@@ -161,8 +167,13 @@ export function GameHubView({
               disabled={launching}
               onClick={() => void onLaunch()}
             >
-              {launching ? 'Starting...' : 'Play'}
+              {launching ? 'Starting...' : playRecord?.sessionStart ? 'Resume / Launch' : 'Play'}
             </button>
+            {playRecord?.sessionStart && (
+              <button type="button" className="stop-pill" onClick={() => void onStopGame()}>
+                Stop game
+              </button>
+            )}
             <button
               type="button"
               className={`btn ${isFavorite ? 'btn-primary' : 'btn-secondary'}`}
@@ -246,8 +257,13 @@ export function GameHubView({
               onClick={() => void onFetchArt()}
               disabled={fetchingArt}
             >
-              <span>{fetchingArt ? 'Fetching artwork...' : 'Fetch cover & hero art'}</span>
+              <span>{fetchingArt ? 'Fetching artwork...' : 'Auto-fetch cover, hero & logo'}</span>
               <span className="option-hint">SteamGridDB</span>
+            </button>
+
+            <button type="button" className="option-row-btn" onClick={onOpenArtworkPicker}>
+              <span>Choose cover, hero or logo</span>
+              <span className="option-hint">Art browser</span>
             </button>
 
             {game.hasExe && (

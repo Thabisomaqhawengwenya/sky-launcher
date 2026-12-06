@@ -10,6 +10,7 @@ const api = {
 
   // ── Launch + reveal ───────────────────────────────────────────────────────
   launchGame: (id: string) => ipcRenderer.invoke('games:launch', id),
+  stopGame: (id: string) => ipcRenderer.invoke('games:stop', id),
   openGamesFile: () => ipcRenderer.invoke('games:reveal'),
   revealGame: (id: string) => ipcRenderer.invoke('games:reveal-game', id),
 
@@ -27,6 +28,10 @@ const api = {
   // ── Scanning ──────────────────────────────────────────────────────────────
   scanStores: () => ipcRenderer.invoke('games:scan'),
   scanFolder: (folderPath: string) => ipcRenderer.invoke('games:scan-folder', folderPath),
+  scanWatchedFolders: () => ipcRenderer.invoke('games:scan-watched'),
+  findDuplicates: () => ipcRenderer.invoke('games:find-duplicates'),
+  mergeDuplicate: (keepId: string, removeId: string) =>
+    ipcRenderer.invoke('games:merge-duplicate', { keepId, removeId }),
 
   // ── Settings ──────────────────────────────────────────────────────────────
   getSettings: () => ipcRenderer.invoke('settings:get'),
@@ -37,6 +42,10 @@ const api = {
   // ── Cover art ─────────────────────────────────────────────────────────────
   fetchArt: (id: string) => ipcRenderer.invoke('games:fetch-art', id),
   fetchArtAll: () => ipcRenderer.invoke('games:fetch-art-all'),
+  searchArt: (id: string, kind: 'cover' | 'hero' | 'logo') =>
+    ipcRenderer.invoke('games:search-art', id, kind),
+  applyArt: (id: string, kind: 'cover' | 'hero' | 'logo', url: string) =>
+    ipcRenderer.invoke('games:apply-art', id, kind, url),
 
   // ── Play time ─────────────────────────────────────────────────────────────
   getPlaytime: (id: string) => ipcRenderer.invoke('playtime:get', id),
@@ -72,6 +81,8 @@ const api = {
   // ── Cloud sync ────────────────────────────────────────────────────────────
   syncProfile: (idToken: string, uid: string) =>
     ipcRenderer.invoke('cloud:sync-profile', { idToken, uid }),
+  restoreProfileFromCloud: (idToken: string, uid: string) =>
+    ipcRenderer.invoke('cloud:restore-profile', { idToken, uid }),
   backupGameSave: (id: string, idToken: string) =>
     ipcRenderer.invoke('save:backup', id, { idToken }),
   restoreGameSave: (id: string, idToken: string) =>

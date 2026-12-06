@@ -49,6 +49,7 @@ export function SettingsModal({
     warnings: string[]
   } | null>(null)
   const [autoBackupSaves, setAutoBackupSaves] = useState(false)
+  const [watchedFolders, setWatchedFolders] = useState<string[]>([])
   const [fbApiKey, setFbApiKey] = useState('')
   const [fbProjectId, setFbProjectId] = useState('')
   const [fbStorageBucket, setFbStorageBucket] = useState('')
@@ -81,6 +82,7 @@ export function SettingsModal({
         setLaunchAtLogin(loginItem.enabled)
         setAppVersion(ver)
         setAutoBackupSaves(s.autoBackupSaves ?? false)
+        setWatchedFolders(s.watchedFolders ?? [])
         setFbApiKey(s.firebase?.apiKey ?? '')
         setFbProjectId(s.firebase?.projectId ?? '')
         setFbStorageBucket(s.firebase?.storageBucket ?? '')
@@ -112,6 +114,7 @@ export function SettingsModal({
         steamGridDbApiKey: apiKey.trim(),
         minimizeOnLaunch,
         autoBackupSaves,
+        watchedFolders,
         ...(firebaseConfigured
           ? {
               firebase: {
@@ -251,6 +254,18 @@ export function SettingsModal({
     } catch {
       setError('Could not import library.')
     }
+  }
+
+  const handleAddWatchedFolder = async (): Promise<void> => {
+    if (!window.api) return
+    const folder = await window.api.pickFolder()
+    if (!folder) return
+    setWatchedFolders((prev) => (prev.includes(folder) ? prev : [...prev, folder]))
+    setMessage('Watched folder added. Click Save changes to apply.')
+  }
+
+  const handleRemoveWatchedFolder = (folder: string): void => {
+    setWatchedFolders((prev) => prev.filter((item) => item !== folder))
   }
 
   return (
@@ -561,6 +576,42 @@ export function SettingsModal({
                     {checkingUpdate ? 'Checking...' : 'Check for updates'}
                   </button>
                 </div>
+              </div>
+
+              <div className="system-group">
+                <div className="field-label-row">
+                  <span className="field-label">Watched game folders</span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handleAddWatchedFolder()}
+                  >
+                    + Add folder
+                  </button>
+                </div>
+                <p className="field-help">
+                  Automatically scanned on launch so newly installed games appear in your library.
+                </p>
+                {watchedFolders.length === 0 ? (
+                  <p className="muted-sm">No watched folders yet.</p>
+                ) : (
+                  <div className="watched-list">
+                    {watchedFolders.map((folder) => (
+                      <div key={folder} className="watched-row">
+                        <span className="watched-path" title={folder}>
+                          {folder}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleRemoveWatchedFolder(folder)}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {warnings.length > 0 && (

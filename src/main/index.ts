@@ -57,6 +57,7 @@ type GameEntry = {
   name: string
   cover?: string
   hero?: string
+  logo?: string
   color?: string
   autoColor?: string
   notes?: string
@@ -115,6 +116,7 @@ type Settings = {
   gamesJsonPath?: string
   autoBackupSaves?: boolean
   onboardingCompleted?: boolean
+  watchedFolders?: string[]
   /** Firebase project config — stored here so main can use it for Storage REST calls. */
   firebase?: FirebaseConfig
 }
@@ -193,6 +195,14 @@ function loadSettings(): Settings {
     if (typeof s.onboardingCompleted === 'boolean') out.onboardingCompleted = s.onboardingCompleted
     if (typeof s.gamesJsonPath === 'string' && isAbsolute(s.gamesJsonPath)) {
       out.gamesJsonPath = s.gamesJsonPath
+    }
+    if (Array.isArray(s.watchedFolders)) {
+      const cleanFolders = s.watchedFolders
+        .filter((f): f is string => typeof f === 'string')
+        .map((f) => f.trim())
+        .filter((f) => f.length > 0 && isAbsolute(f))
+        .slice(0, 10)
+      if (cleanFolders.length > 0) out.watchedFolders = cleanFolders
     }
     if (typeof s.firebase === 'object' && s.firebase !== null) {
       const fb = s.firebase as Record<string, unknown>
@@ -509,13 +519,15 @@ async function exeIconDataUrl(exe: string): Promise<string | undefined> {
   }
 }
 
-function cachedArtPaths(id: string): { cover?: string; hero?: string } {
+function cachedArtPaths(id: string): { cover?: string; hero?: string; logo?: string } {
   const dir = artCacheDir()
   const coverPath = join(dir, `${id}-cover.png`)
   const heroPath = join(dir, `${id}-hero.png`)
+  const logoPath = join(dir, `${id}-logo.png`)
   return {
     cover: existsSync(coverPath) && !isCacheStale(coverPath) ? coverPath : undefined,
-    hero: existsSync(heroPath) && !isCacheStale(heroPath) ? heroPath : undefined
+    hero: existsSync(heroPath) && !isCacheStale(heroPath) ? heroPath : undefined,
+    logo: existsSync(logoPath) && !isCacheStale(logoPath) ? logoPath : undefined
   }
 }
 
@@ -529,6 +541,7 @@ async function toEntry(g: Game): Promise<GameEntry> {
     localArt.cover ??
     (g.exe ? await exeIconDataUrl(g.exe) : undefined)
   const hero: string | undefined = userCover ?? toDataUrl(cached.hero) ?? localArt.hero
+  const logo: string | undefined = toDataUrl(cached.logo)
 
   let autoColor: string | undefined
   if (!g.color && cover && cover.startsWith('data:')) {
@@ -549,6 +562,7 @@ async function toEntry(g: Game): Promise<GameEntry> {
     autoColor,
     cover,
     hero,
+    logo,
     notes: g.notes,
     tags: g.tags,
     hasSavePath: Boolean(g.savePath),
@@ -614,7 +628,36 @@ function steamAppIdFromUri(uri?: string): string | null {
   return m ? m[1] : null
 }
 
-type SgdbArtResult = { coverUrl?: string; heroUrl?: string }
+type SgdbArtResult = { coverUrl?: string; heroUrl?: string; logoUrl?: string }
+
+type ArtSearchItem = { url: string; thumb: string; width: number; height: number }
+
+async function resolveSgdbGameId(
+  gameName: string,
+  uri: string | undefined,
+  apiKey: string
+): Promise<number | null> {
+  const headers = { Authorization: `Bearer ${apiKey}` }
+  const steamAppId = steamAppIdFromUri(uri)
+  if (steamAppId) {
+    const res = (await netFetchJson(`${SGDB_BASE}/games/steam/${steamAppId}`, { headers })) as {
+      success?: boolean
+      data?: { id?: number }
+    }
+    if (res.success && typeof res.data?.id === 'number') return res.data.id
+  }
+
+  const q = encodeURIComponent(gameName)
+  const res = (await netFetchJson(`${SGDB_BASE}/search/autocomplete/${q}`, { headers })) as {
+    success?: boolean
+    data?: Array<{ id?: number }>
+  }
+  if (res.success && Array.isArray(res.data) && res.data.length > 0) {
+    const first = res.data[0]
+    if (typeof first?.id === 'number') return first.id
+  }
+  return null
+}
 
 async function fetchSgdbArt(
   gameName: string,
@@ -622,39 +665,14 @@ async function fetchSgdbArt(
   apiKey: string
 ): Promise<SgdbArtResult> {
   try {
-    let sgdbId: number | null = null
     const headers = { Authorization: `Bearer ${apiKey}` }
-
-    const steamAppId = steamAppIdFromUri(uri)
-    if (steamAppId) {
-      const res = (await netFetchJson(`${SGDB_BASE}/games/steam/${steamAppId}`, { headers })) as {
-        success?: boolean
-        data?: { id?: number }
-      }
-      if (res.success && typeof res.data?.id === 'number') sgdbId = res.data.id
-    }
-
-    if (sgdbId === null) {
-      const q = encodeURIComponent(gameName)
-      const res = (await netFetchJson(`${SGDB_BASE}/search/autocomplete/${q}`, { headers })) as {
-        success?: boolean
-        data?: Array<{ id?: number }>
-      }
-      if (res.success && Array.isArray(res.data) && res.data.length > 0) {
-        const first = res.data[0]
-        if (typeof first?.id === 'number') sgdbId = first.id
-      }
-    }
-
+    const sgdbId = await resolveSgdbGameId(gameName, uri, apiKey)
     if (sgdbId === null) return {}
 
     let coverUrl: string | undefined
     const gridRes = (await netFetchJson(`${SGDB_BASE}/grids/game/${sgdbId}?dimensions=600x900`, {
       headers
-    })) as {
-      success?: boolean
-      data?: Array<{ url?: string }>
-    }
+    })) as { success?: boolean; data?: Array<{ url?: string }> }
     if (gridRes.success && Array.isArray(gridRes.data) && gridRes.data.length > 0) {
       coverUrl = gridRes.data[0].url
     }
@@ -668,10 +686,55 @@ async function fetchSgdbArt(
       heroUrl = heroRes.data[0].url
     }
 
-    return { coverUrl, heroUrl }
+    let logoUrl: string | undefined
+    const logoRes = (await netFetchJson(`${SGDB_BASE}/logos/game/${sgdbId}`, { headers })) as {
+      success?: boolean
+      data?: Array<{ url?: string }>
+    }
+    if (logoRes.success && Array.isArray(logoRes.data) && logoRes.data.length > 0) {
+      logoUrl = logoRes.data[0].url
+    }
+
+    return { coverUrl, heroUrl, logoUrl }
   } catch {
     return {}
   }
+}
+
+async function searchSgdbArtOptions(
+  gameName: string,
+  uri: string | undefined,
+  kind: 'cover' | 'hero' | 'logo',
+  apiKey: string
+): Promise<ArtSearchItem[]> {
+  const headers = { Authorization: `Bearer ${apiKey}` }
+  const sgdbId = await resolveSgdbGameId(gameName, uri, apiKey)
+  if (sgdbId === null) return []
+
+  const endpoint =
+    kind === 'cover'
+      ? `${SGDB_BASE}/grids/game/${sgdbId}?dimensions=600x900,512x512,920x430`
+      : kind === 'hero'
+        ? `${SGDB_BASE}/heroes/game/${sgdbId}`
+        : `${SGDB_BASE}/logos/game/${sgdbId}`
+
+  const res = (await netFetchJson(endpoint, { headers })) as {
+    success?: boolean
+    data?: Array<{ url?: string; thumb?: string; width?: number; height?: number }>
+  }
+  if (!res.success || !Array.isArray(res.data)) return []
+  return res.data
+    .filter(
+      (d): d is { url: string; thumb?: string; width?: number; height?: number } =>
+        typeof d?.url === 'string' && /^https:\/\/cdn2?\.steamgriddb\.com\//i.test(d.url)
+    )
+    .slice(0, 12)
+    .map((d) => ({
+      url: d.url,
+      thumb: typeof d.thumb === 'string' ? d.thumb : d.url,
+      width: typeof d.width === 'number' ? d.width : 0,
+      height: typeof d.height === 'number' ? d.height : 0
+    }))
 }
 
 async function downloadAndCache(url: string, destPath: string): Promise<string | undefined> {
@@ -746,6 +809,53 @@ async function firestoreWrite(
     return false
   }
 }
+
+function fromFirestoreFields(fields: Record<string, unknown>): Record<string, unknown> {
+  const decode = (val: unknown): unknown => {
+    if (typeof val !== 'object' || val === null) return undefined
+    const v = val as Record<string, unknown>
+    if ('nullValue' in v) return null
+    if ('booleanValue' in v) return Boolean(v.booleanValue)
+    if ('integerValue' in v) return Number(v.integerValue)
+    if ('doubleValue' in v) return Number(v.doubleValue)
+    if ('stringValue' in v) return String(v.stringValue)
+    if ('arrayValue' in v) {
+      const arr = (v.arrayValue as { values?: unknown[] })?.values
+      return Array.isArray(arr) ? arr.map(decode) : []
+    }
+    if ('mapValue' in v) {
+      const inner = (v.mapValue as { fields?: Record<string, unknown> })?.fields
+      return inner ? fromFirestoreFields(inner) : {}
+    }
+    return undefined
+  }
+  const out: Record<string, unknown> = {}
+  for (const [k, rawVal] of Object.entries(fields)) {
+    out[k] = decode(rawVal)
+  }
+  return out
+}
+
+async function firestoreRead(
+  projectId: string,
+  path: string,
+  idToken: string
+): Promise<Record<string, unknown> | null> {
+  try {
+    const url = firestoreUrl(projectId, path)
+    const { status, body } = await netFetchBinary(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${idToken}` }
+    })
+    if (status < 200 || status >= 300) return null
+    const parsed = JSON.parse(body.toString('utf-8')) as { fields?: Record<string, unknown> }
+    return parsed.fields ? fromFirestoreFields(parsed.fields) : null
+  } catch {
+    return null
+  }
+}
+
+const runningProcesses = new Map<string, ChildProcess>()
 
 // ---------------------------------------------------------------------------
 // Save folder zip / unzip (PowerShell — no npm dependency, Windows-only)
@@ -1138,9 +1248,11 @@ app.whenReady().then(() => {
         } = await launchExeProcess(game.exe, game.args ?? [])
         result = launchRes
         if (result.ok && child) {
+          runningProcesses.set(id, child)
           recordLaunch(id)
           showPillWindow(game.name)
           child.once('exit', () => {
+            runningProcesses.delete(id)
             recordSessionEnd(id)
             hidePillWindow()
             const mainWin = BrowserWindow.getAllWindows()[0]
@@ -1183,6 +1295,32 @@ app.whenReady().then(() => {
       if (settings.minimizeOnLaunch !== false) BrowserWindow.getAllWindows()[0]?.minimize()
     }
     return result
+  })
+
+  ipcMain.handle('games:stop', async (_e, id: unknown): Promise<LaunchResult> => {
+    if (typeof id !== 'string' || !id.trim()) return { ok: false, error: 'Invalid game id.' }
+    const child = runningProcesses.get(id)
+    if (child && !child.killed) {
+      try {
+        const killed = child.kill()
+        if (!killed && process.platform === 'win32' && child.pid) {
+          await new Promise<void>((resolve) => {
+            execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], () => resolve())
+          })
+        }
+      } catch {
+        if (process.platform === 'win32' && child.pid) {
+          await new Promise<void>((resolve) => {
+            execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], () => resolve())
+          })
+        }
+      }
+      runningProcesses.delete(id)
+    }
+    recordSessionEnd(id)
+    hidePillWindow()
+    BrowserWindow.getAllWindows()[0]?.webContents.send('playtime:updated', id)
+    return { ok: true }
   })
 
   ipcMain.handle('games:reveal', (): void => {
@@ -1348,6 +1486,151 @@ app.whenReady().then(() => {
     }
   })
 
+  ipcMain.handle('games:scan-watched', (): ScanCandidate[] => {
+    const { watchedFolders } = loadSettings()
+    if (!watchedFolders || watchedFolders.length === 0) return []
+    const all: RawScanCandidate[] = []
+    for (const folder of watchedFolders) {
+      if (isAbsolute(folder) && existsSync(folder)) {
+        try {
+          all.push(...scanSmartFolder(folder))
+        } catch {
+          // ignore unreadable watched folder
+        }
+      }
+    }
+    const existing = loadGames().games
+    const seen = new Set<string>()
+    const deduped: RawScanCandidate[] = []
+    for (const c of all) {
+      const key = (c.exe ?? c.uri ?? c.name).toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      deduped.push(c)
+    }
+    return markDuplicates(deduped, existing).filter((c) => !c.alreadyInLibrary)
+  })
+
+  ipcMain.handle(
+    'games:find-duplicates',
+    (): {
+      groups: Array<{ reason: string; games: Array<{ id: string; name: string; totalMs: number }> }>
+    } => {
+      const { games } = loadGames()
+      const playtime = loadPlaytime()
+      const buckets = new Map<string, { reason: string; items: Game[] }>()
+
+      const addToBucket = (key: string, reason: string, g: Game): void => {
+        const entry = buckets.get(key)
+        if (!entry) buckets.set(key, { reason, items: [g] })
+        else if (!entry.items.some((x) => x.id === g.id)) entry.items.push(g)
+      }
+
+      for (const g of games) {
+        if (g.exe) {
+          addToBucket(`exe:${g.exe.toLowerCase()}`, 'Same executable path', g)
+          addToBucket(`dir:${dirname(g.exe).toLowerCase()}`, 'Same install folder', g)
+        }
+        const normName = g.name.toLowerCase().replace(/[^a-z0-9]/g, '')
+        if (normName.length >= 3) {
+          addToBucket(`name:${normName}`, 'Similar game title', g)
+        }
+      }
+
+      const seenPairs = new Set<string>()
+      const groups: Array<{
+        reason: string
+        games: Array<{ id: string; name: string; totalMs: number }>
+      }> = []
+
+      for (const { reason, items } of buckets.values()) {
+        if (items.length < 2) continue
+        const pairKey = items
+          .map((g) => g.id)
+          .sort()
+          .join('|')
+        if (seenPairs.has(pairKey)) continue
+        seenPairs.add(pairKey)
+        const sorted = [...items].sort((a, b) => {
+          const scoreA = (playtime[a.id]?.totalMs ?? 0) + (a.cover ? 1000 : 0)
+          const scoreB = (playtime[b.id]?.totalMs ?? 0) + (b.cover ? 1000 : 0)
+          return scoreB - scoreA
+        })
+        groups.push({
+          reason,
+          games: sorted.map((g) => ({
+            id: g.id,
+            name: g.name,
+            totalMs: playtime[g.id]?.totalMs ?? 0
+          }))
+        })
+      }
+
+      return { groups }
+    }
+  )
+
+  ipcMain.handle('games:merge-duplicate', (_e, payload: unknown): LaunchResult => {
+    if (typeof payload !== 'object' || payload === null) {
+      return { ok: false, error: 'Invalid merge payload.' }
+    }
+    const { keepId, removeId } = payload as Record<string, unknown>
+    if (typeof keepId !== 'string' || typeof removeId !== 'string' || keepId === removeId) {
+      return { ok: false, error: 'Invalid game ids for merge.' }
+    }
+    try {
+      const { games, parseError } = loadGames()
+      if (parseError) return { ok: false, error: parseError }
+      const keepIdx = games.findIndex((g) => g.id === keepId)
+      const remIdx = games.findIndex((g) => g.id === removeId)
+      if (keepIdx === -1 || remIdx === -1) {
+        return { ok: false, error: 'One or both games were not found.' }
+      }
+      const keep = games[keepIdx]
+      const rem = games[remIdx]
+      const mergedTags = Array.from(new Set([...(keep.tags ?? []), ...(rem.tags ?? [])])).slice(
+        0,
+        20
+      )
+      games[keepIdx] = {
+        ...keep,
+        exe: keep.exe ?? rem.exe,
+        uri: keep.uri ?? rem.uri,
+        cover: keep.cover ?? rem.cover,
+        savePath: keep.savePath ?? rem.savePath,
+        notes: keep.notes || rem.notes || undefined,
+        tags: mergedTags.length > 0 ? mergedTags : undefined
+      }
+      const filtered = games.filter((g) => g.id !== removeId)
+      saveGames(filtered)
+
+      const pt = loadPlaytime()
+      const ptKeep = pt[keepId]
+      const ptRem = pt[removeId]
+      if (ptRem) {
+        const lastA = Date.parse(ptKeep?.lastPlayed ?? '') || 0
+        const lastB = Date.parse(ptRem.lastPlayed ?? '') || 0
+        const firstA = Date.parse(ptKeep?.firstPlayed ?? '') || Infinity
+        const firstB = Date.parse(ptRem.firstPlayed ?? '') || Infinity
+        pt[keepId] = {
+          id: keepId,
+          totalMs: (ptKeep?.totalMs ?? 0) + (ptRem.totalMs ?? 0),
+          sessions: (ptKeep?.sessions ?? 0) + (ptRem.sessions ?? 0),
+          lastPlayed: lastB > lastA ? ptRem.lastPlayed : (ptKeep?.lastPlayed ?? ''),
+          firstPlayed:
+            firstB < firstA
+              ? (ptRem.firstPlayed ?? ptKeep?.firstPlayed ?? '')
+              : (ptKeep?.firstPlayed ?? '')
+        }
+        delete pt[removeId]
+        savePlaytime(pt)
+      }
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
   // ── Settings ──────────────────────────────────────────────────────────────
 
   ipcMain.handle('settings:get', (): Settings => {
@@ -1364,6 +1647,13 @@ app.whenReady().then(() => {
       if (typeof p.autoBackupSaves === 'boolean') safe.autoBackupSaves = p.autoBackupSaves
       if (typeof p.onboardingCompleted === 'boolean')
         safe.onboardingCompleted = p.onboardingCompleted
+      if (Array.isArray(p.watchedFolders)) {
+        safe.watchedFolders = p.watchedFolders
+          .filter((f): f is string => typeof f === 'string')
+          .map((f) => f.trim())
+          .filter((f) => f.length > 0 && isAbsolute(f))
+          .slice(0, 10)
+      }
       if (typeof p.gamesJsonPath === 'string')
         safe.gamesJsonPath = p.gamesJsonPath.trim() || undefined
       if (typeof p.firebase === 'object' && p.firebase !== null) {
@@ -1430,11 +1720,16 @@ app.whenReady().then(() => {
     const { games } = loadGames()
     const game = games.find((g) => g.id === id)
     if (!game) return { ok: false, error: `Game "${id}" not found.` }
-    const { coverUrl, heroUrl } = await fetchSgdbArt(game.name, game.uri, steamGridDbApiKey)
+    const { coverUrl, heroUrl, logoUrl } = await fetchSgdbArt(
+      game.name,
+      game.uri,
+      steamGridDbApiKey
+    )
     const dir = artCacheDir()
     if (coverUrl) await downloadAndCache(coverUrl, join(dir, `${game.id}-cover.png`))
     if (heroUrl) await downloadAndCache(heroUrl, join(dir, `${game.id}-hero.png`))
-    if (!coverUrl && !heroUrl)
+    if (logoUrl) await downloadAndCache(logoUrl, join(dir, `${game.id}-logo.png`))
+    if (!coverUrl && !heroUrl && !logoUrl)
       return { ok: false, error: `No art found for "${game.name}" on SteamGridDB.` }
     return { ok: true, game: await toEntry(game) }
   })
@@ -1444,8 +1739,8 @@ app.whenReady().then(() => {
     if (!steamGridDbApiKey) return { ok: false, queued: 0 }
     const { games } = loadGames()
     const needsArt = games.filter((g) => {
-      const { cover, hero } = cachedArtPaths(g.id)
-      return !g.cover && !cover && !hero
+      const { cover, hero, logo } = cachedArtPaths(g.id)
+      return !g.cover && !cover && !hero && !logo
     })
     if (needsArt.length === 0) return { ok: true, queued: 0 }
 
@@ -1454,16 +1749,21 @@ app.whenReady().then(() => {
       let done = 0
       const total = needsArt.length
       for (const game of needsArt) {
-        const { coverUrl, heroUrl } = await fetchSgdbArt(game.name, game.uri, steamGridDbApiKey)
+        const { coverUrl, heroUrl, logoUrl } = await fetchSgdbArt(
+          game.name,
+          game.uri,
+          steamGridDbApiKey
+        )
         if (coverUrl) await downloadAndCache(coverUrl, join(dir, `${game.id}-cover.png`))
         if (heroUrl) await downloadAndCache(heroUrl, join(dir, `${game.id}-hero.png`))
+        if (logoUrl) await downloadAndCache(logoUrl, join(dir, `${game.id}-logo.png`))
         done++
         const event: ArtProgressEvent = {
           id: game.id,
           name: game.name,
           done,
           total,
-          ok: !!(coverUrl || heroUrl)
+          ok: !!(coverUrl || heroUrl || logoUrl)
         }
         BrowserWindow.getAllWindows()[0]?.webContents.send('art:progress', event)
       }
@@ -1472,6 +1772,56 @@ app.whenReady().then(() => {
 
     return { ok: true, queued: needsArt.length }
   })
+
+  ipcMain.handle(
+    'games:search-art',
+    async (
+      _e,
+      id: unknown,
+      kind: unknown
+    ): Promise<{ ok: boolean; items: ArtSearchItem[]; error?: string }> => {
+      if (typeof id !== 'string' || !id.trim())
+        return { ok: false, items: [], error: 'Invalid game id.' }
+      if (kind !== 'cover' && kind !== 'hero' && kind !== 'logo') {
+        return { ok: false, items: [], error: 'Invalid artwork category.' }
+      }
+      const { steamGridDbApiKey } = loadSettings()
+      if (!steamGridDbApiKey) {
+        return {
+          ok: false,
+          items: [],
+          error: 'Add a SteamGridDB API key in Settings to browse SteamGridDB artwork.'
+        }
+      }
+      const game = loadGames().games.find((g) => g.id === id)
+      if (!game) return { ok: false, items: [], error: 'Game not found.' }
+      try {
+        const items = await searchSgdbArtOptions(game.name, game.uri, kind, steamGridDbApiKey)
+        return { ok: true, items }
+      } catch {
+        return { ok: false, items: [], error: 'Could not reach SteamGridDB.' }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'games:apply-art',
+    async (_e, id: unknown, kind: unknown, url: unknown): Promise<WriteResult> => {
+      if (typeof id !== 'string' || !id.trim()) return { ok: false, error: 'Invalid game id.' }
+      if (kind !== 'cover' && kind !== 'hero' && kind !== 'logo') {
+        return { ok: false, error: 'Invalid artwork category.' }
+      }
+      if (typeof url !== 'string' || !/^https:\/\/cdn2?\.steamgriddb\.com\//i.test(url)) {
+        return { ok: false, error: 'Invalid SteamGridDB image URL.' }
+      }
+      const game = loadGames().games.find((g) => g.id === id)
+      if (!game) return { ok: false, error: 'Game not found.' }
+      const dest = join(artCacheDir(), `${game.id}-${kind}.png`)
+      const saved = await downloadAndCache(url, dest)
+      if (!saved) return { ok: false, error: 'Failed to download selected artwork.' }
+      return { ok: true, game: await toEntry(game) }
+    }
+  )
 
   // ── Play time ─────────────────────────────────────────────────────────────
 
@@ -1663,6 +2013,130 @@ app.whenReady().then(() => {
       ? { ok: true }
       : { ok: false, error: 'Firestore write failed. Check your Firebase config.' }
   })
+
+  ipcMain.handle(
+    'cloud:restore-profile',
+    async (
+      _e,
+      payload: unknown
+    ): Promise<{ ok: boolean; restoredGames?: number; error?: string }> => {
+      if (typeof payload !== 'object' || payload === null) {
+        return { ok: false, error: 'Invalid payload.' }
+      }
+      const p = payload as Record<string, unknown>
+      if (typeof p.idToken !== 'string' || !p.idToken) {
+        return { ok: false, error: 'No auth token provided. Sign in first.' }
+      }
+      if (typeof p.uid !== 'string' || !p.uid) return { ok: false, error: 'No uid provided.' }
+
+      const settings = loadSettings()
+      const projectId = settings.firebase?.projectId || 'sky-launcher-q847'
+      const doc = await firestoreRead(projectId, `users/${p.uid}/profile/data`, p.idToken)
+      if (!doc) {
+        return {
+          ok: false,
+          error: 'No cloud backup found yet for this account. Run Sync profile first.'
+        }
+      }
+
+      if (typeof doc.playerProfile === 'string') {
+        try {
+          const parsedProfile = JSON.parse(doc.playerProfile) as Record<string, unknown>
+          updatePlayerProfile(parsedProfile)
+        } catch {
+          // ignore malformed remote profile JSON
+        }
+      }
+
+      if (typeof doc.playtime === 'string') {
+        try {
+          const remotePt = JSON.parse(doc.playtime) as Record<string, Partial<PlayRecord>>
+          const localPt = loadPlaytime()
+          for (const [gid, rec] of Object.entries(remotePt)) {
+            if (!rec || typeof rec.totalMs !== 'number') continue
+            const cur = localPt[gid]
+            const remoteLast = Date.parse(rec.lastPlayed ?? '') || 0
+            const localLast = Date.parse(cur?.lastPlayed ?? '') || 0
+            localPt[gid] = {
+              id: gid,
+              totalMs: Math.max(cur?.totalMs ?? 0, rec.totalMs),
+              sessions: Math.max(cur?.sessions ?? 0, rec.sessions ?? 0),
+              lastPlayed: remoteLast > localLast ? (rec.lastPlayed ?? '') : (cur?.lastPlayed ?? ''),
+              firstPlayed: cur?.firstPlayed || rec.firstPlayed || ''
+            }
+          }
+          savePlaytime(localPt)
+        } catch {
+          // ignore malformed playtime JSON
+        }
+      }
+
+      let restoredGames = 0
+      if (typeof doc.games === 'string') {
+        try {
+          const remoteGames = JSON.parse(doc.games) as Record<
+            string,
+            { name?: string; color?: string; tags?: string; notes?: string }
+          >
+          const { games } = loadGames()
+          let changed = false
+          for (const g of games) {
+            const match =
+              remoteGames[g.id] ??
+              Object.values(remoteGames).find(
+                (rg) => rg.name?.trim().toLowerCase() === g.name.trim().toLowerCase()
+              )
+            if (!match) continue
+            if (!g.notes && typeof match.notes === 'string' && match.notes.trim()) {
+              g.notes = match.notes.trim().slice(0, 500)
+              changed = true
+            }
+            if (
+              !g.color &&
+              typeof match.color === 'string' &&
+              /^#[0-9a-f]{6}$/i.test(match.color)
+            ) {
+              g.color = match.color
+              changed = true
+            }
+            if (typeof match.tags === 'string') {
+              try {
+                const parsedTags = JSON.parse(match.tags) as unknown
+                if (Array.isArray(parsedTags)) {
+                  const cleanTags = parsedTags.filter((t): t is string => typeof t === 'string')
+                  const merged = Array.from(new Set([...(g.tags ?? []), ...cleanTags])).slice(0, 20)
+                  if (merged.length > (g.tags?.length ?? 0)) {
+                    g.tags = merged
+                    changed = true
+                  }
+                }
+              } catch {
+                // ignore malformed tags
+              }
+            }
+            restoredGames++
+          }
+          if (changed) saveGames(games)
+        } catch {
+          // ignore malformed games JSON
+        }
+      }
+
+      if (typeof doc.settings === 'string') {
+        try {
+          const rs = JSON.parse(doc.settings) as Record<string, unknown>
+          const patch: Partial<Settings> = {}
+          if (typeof rs.minimizeOnLaunch === 'boolean') patch.minimizeOnLaunch = rs.minimizeOnLaunch
+          if (typeof rs.autoBackupSaves === 'boolean') patch.autoBackupSaves = rs.autoBackupSaves
+          if (Object.keys(patch).length > 0) saveSettings(patch)
+        } catch {
+          // ignore
+        }
+      }
+
+      return { ok: true, restoredGames }
+    }
+  )
 
   // ── Save backup / restore ─────────────────────────────────────────────────
 

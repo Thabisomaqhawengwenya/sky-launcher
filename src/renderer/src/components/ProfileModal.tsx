@@ -161,6 +161,27 @@ export function ProfileModal({ user, onSynced, onClose }: ProfileModalProps): Re
     }
   }
 
+  const handleRestoreCloud = async (): Promise<void> => {
+    if (!window.api || !auth.currentUser) return
+    setSyncing(true)
+    setError('')
+    setNotice('')
+    try {
+      const idToken = await auth.currentUser.getIdToken()
+      const res = await window.api.restoreProfileFromCloud(idToken, auth.currentUser.uid)
+      if (!res.ok) {
+        setError(res.error ?? 'Could not restore cloud profile.')
+        return
+      }
+      await onSynced()
+      setNotice('Restored your Gamertag, bio, playtime, and metadata from cloud.')
+    } catch {
+      setError('Could not restore cloud profile.')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
   const handleSignOut = async (): Promise<void> => {
     setBusy(true)
     setError('')
@@ -236,6 +257,14 @@ export function ProfileModal({ user, onSynced, onClose }: ProfileModalProps): Re
                   disabled={syncing || busy}
                 >
                   {syncing ? 'Syncing...' : 'Sync profile now'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void handleRestoreCloud()}
+                  disabled={syncing || busy}
+                >
+                  {syncing ? 'Working...' : 'Restore from cloud'}
                 </button>
                 <button
                   type="button"

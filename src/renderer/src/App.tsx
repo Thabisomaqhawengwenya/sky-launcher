@@ -8,8 +8,10 @@ import type {
   LibraryStatus,
   PlayStats,
   PlayerProfile,
-  PlaytimeMap
+  PlaytimeMap,
+  ScanCandidate
 } from '../../preload/index.d'
+import { ArtworkPickerModal } from './components/ArtworkPickerModal'
 import { GameFormModal } from './components/GameFormModal'
 import { GameHubView } from './components/GameHubView'
 import { OnboardingView } from './components/OnboardingView'
@@ -24,12 +26,20 @@ const ProfileModal = lazy(() =>
 
 type ActivePage = 'home' | 'library' | 'stats' | 'hub' | 'profile'
 type LibrarySort = 'az' | 'most-played' | 'recent'
-type ActiveModal = 'none' | 'settings' | 'profile' | 'game-options' | 'add' | 'edit' | 'scan'
+type ActiveModal =
+  'none' | 'settings' | 'profile' | 'game-options' | 'add' | 'edit' | 'scan' | 'artwork'
 type LibraryFilter = 'all' | 'recent' | 'favorites'
+type GameCollection = {
+  id: string
+  name: string
+  gameIds: string[]
+}
 
 const FILTER_ORDER: LibraryFilter[] = ['all', 'recent', 'favorites']
+const PAGE_ORDER: ActivePage[] = ['home', 'library', 'stats', 'profile']
 const FAV_STORAGE_KEY = 'sky_launcher_favorites_v1'
 const PREFS_STORAGE_KEY = 'sky_launcher_prefs_v1'
+const COLLECTION_STORAGE_KEY = 'sky_launcher_collections_v1'
 
 const DEFAULT_PREFS: UiPreferences = {
   layout: 'ps5',
@@ -54,7 +64,7 @@ function moveModalFocus(dir: 1 | -1): void {
   if (!modal) return
   const focusables = Array.from(
     modal.querySelectorAll<HTMLElement>(
-      'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+      'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
     )
   ).filter((el) => el.offsetParent !== null)
   if (focusables.length === 0) return
@@ -62,6 +72,53 @@ function moveModalFocus(dir: 1 | -1): void {
   const idx = current ? focusables.indexOf(current) : -1
   const next = (idx + dir + focusables.length) % focusables.length
   focusables[next]?.focus()
+}
+
+function movePageFocus(dir: 1 | -1): void {
+  const root = document.querySelector('main')
+  if (!root) return
+  const focusables = Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.offsetParent !== null)
+  if (focusables.length === 0) return
+  const current = document.activeElement as HTMLElement | null
+  const idx = current ? focusables.indexOf(current) : -1
+  const next = (idx + dir + focusables.length) % focusables.length
+  focusables[next]?.focus()
+}
+
+function formatElapsedSession(sessionStart?: string, nowMs = Date.now()): string {
+  if (!sessionStart) return ''
+  const started = Date.parse(sessionStart)
+  if (Number.isNaN(started)) return 'Running'
+  const diffMs = Math.max(0, nowMs - started)
+  const mins = Math.floor(diffMs / 60_000)
+  if (mins < 1) return 'Playing · <1m'
+  if (mins < 60) return `Playing · ${mins}m`
+  const hrs = Math.floor(mins / 60)
+  const rem = mins % 60
+  return `Playing · ${hrs}h ${rem}m`
+}
+
+function loadCollections(): GameCollection[] {
+  try {
+    const raw = localStorage.getItem(COLLECTION_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((c) => c && typeof c.id === 'string' && typeof c.name === 'string')
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        gameIds: Array.isArray(c.gameIds)
+          ? c.gameIds.filter((id: unknown): id is string => typeof id === 'string')
+          : []
+      }))
+  } catch {
+    return []
+  }
 }
 
 function getRibbonMetrics(width: number): {
@@ -178,6 +235,12 @@ function App(): React.JSX.Element {
   const [selectedTag, setSelectedTag] = useState('all')
   const [librarySort, setLibrarySort] = useState<LibrarySort>('az')
   const [missingOnly, setMissingOnly] = useState(false)
+  const [collections, setCollections] = useState<GameCollection[]>(() => loadCollections())
+  const [activeCollection, setActiveCollection] = useState('all')
+  const [creatingCollection, setCreatingCollection] = useState(false)
+  const [newCollectionName, setNewCollectionName] = useState('')
+  const [watchedCandidates, setWatchedCandidates] = useState<ScanCandidate[]>([])
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const [onboardingSkipped, setOnboardingSkipped] = useState(false)
   const [smallIcons, setSmallIcons] = useState<Record<string, boolean>>({})
   const [showcaseSmall, setShowcaseSmall] = useState<Record<string, boolean>>({})
@@ -233,6 +296,12 @@ function App(): React.JSX.Element {
     if (selectedTag !== 'all') {
       list = list.filter((g) => g.tags?.includes(selectedTag))
     }
+    if (activeCollection !== 'all') {
+      const col = collections.find((c) => c.id === activeCollection)
+      if (col) {
+        list = list.filter((g) => col.gameIds.includes(g.id))
+      }
+    }
     if (missingOnly) {
       list = list.filter((g) => g.missingTarget)
     }
@@ -249,7 +318,7 @@ function App(): React.JSX.Element {
       const tb = Date.parse(playtime[b.id]?.lastPlayed ?? '') || 0
       return tb - ta
     })
-  }, [visibleGames, selectedTag, missingOnly, librarySort, playtime])
+  }, [visibleGames, selectedTag, activeCollection, collections, missingOnly, librarySort, playtime])
 
   const clampedIndex = Math.min(index, Math.max(visibleGames.length - 1, 0))
 
@@ -499,6 +568,15 @@ function App(): React.JSX.Element {
         setStatus(next)
         setPlaytime(pt)
         setIndex((i) => Math.min(i, Math.max(next.games.length - 1, 0)))
+        if (window.api && next.ok) {
+          void window.api
+            .scanWatchedFolders()
+            .then((found) => {
+              if (!active || found.length === 0) return
+              setWatchedCandidates(found)
+            })
+            .catch(() => {})
+        }
       })
       .catch(() => {
         if (!active) return
@@ -513,7 +591,10 @@ function App(): React.JSX.Element {
     const onFocus = (): void => {
       void refreshPlaytime()
     }
-    const timer = setInterval(() => setTime(new Date()), 30_000)
+    const timer = setInterval(() => {
+      setTime(new Date())
+      setNowMs(Date.now())
+    }, 15_000)
     const onResize = (): void => setMetrics(getRibbonMetrics(window.innerWidth))
     window.addEventListener('focus', onFocus)
     window.addEventListener('resize', onResize)
@@ -523,7 +604,7 @@ function App(): React.JSX.Element {
       window.removeEventListener('focus', onFocus)
       window.removeEventListener('resize', onResize)
     }
-  }, [refreshPlaytime])
+  }, [refreshPlaytime, loadLibrary])
 
   useEffect(() => {
     const syncPads = (): void => {
@@ -626,6 +707,75 @@ function App(): React.JSX.Element {
     setIndex(0)
     playUiSound('move', latest.current.soundEnabled)
   }, [])
+
+  const cyclePage = useCallback((dir: 1 | -1) => {
+    setActivePage((prev) => {
+      const currentIdx = PAGE_ORDER.indexOf(prev)
+      const baseIdx = currentIdx >= 0 ? currentIdx : 0
+      return PAGE_ORDER[(baseIdx + dir + PAGE_ORDER.length) % PAGE_ORDER.length]
+    })
+    playUiSound('move', latest.current.soundEnabled)
+  }, [])
+
+  const saveCollections = useCallback((updater: (prev: GameCollection[]) => GameCollection[]) => {
+    setCollections((prev) => {
+      const next = updater(prev)
+      try {
+        localStorage.setItem(COLLECTION_STORAGE_KEY, JSON.stringify(next))
+      } catch {
+        // Ignore storage errors
+      }
+      return next
+    })
+  }, [])
+
+  const handleCreateCollection = useCallback((): void => {
+    const trimmed = newCollectionName.trim()
+    if (!trimmed) return
+    const id = `col-${Date.now()}`
+    saveCollections((prev) => [...prev, { id, name: trimmed, gameIds: [] }])
+    setActiveCollection(id)
+    setNewCollectionName('')
+    setCreatingCollection(false)
+  }, [newCollectionName, saveCollections])
+
+  const toggleGameInCollection = useCallback(
+    (collectionId: string, gameId: string): void => {
+      saveCollections((prev) =>
+        prev.map((col) => {
+          if (col.id !== collectionId) return col
+          const has = col.gameIds.includes(gameId)
+          return {
+            ...col,
+            gameIds: has ? col.gameIds.filter((id) => id !== gameId) : [...col.gameIds, gameId]
+          }
+        })
+      )
+    },
+    [saveCollections]
+  )
+
+  const deleteCollection = useCallback(
+    (collectionId: string): void => {
+      saveCollections((prev) => prev.filter((col) => col.id !== collectionId))
+      setActiveCollection((prev) => (prev === collectionId ? 'all' : prev))
+    },
+    [saveCollections]
+  )
+
+  const stopGameById = useCallback(
+    async (gameId: string): Promise<void> => {
+      if (!window.api) return
+      const res = await window.api.stopGame(gameId)
+      if (!res.ok) {
+        setLaunchError(res.error ?? 'Could not stop running game.')
+        return
+      }
+      setLaunchError('')
+      await refreshPlaytime()
+    },
+    [refreshPlaytime]
+  )
 
   const move = useCallback((dir: number) => {
     const { activeModal: modal, games: list, statusOk, soundEnabled: sfx } = latest.current
@@ -812,22 +962,6 @@ function App(): React.JSX.Element {
     [loadLibrary]
   )
 
-  const pickGameArtwork = useCallback(
-    async (gameId: string) => {
-      if (!window.api) return
-      const picked = await window.api.pickCover()
-      if (!picked) return
-      const res = await window.api.editGame(gameId, { cover: picked })
-      if (!res.ok) {
-        setLaunchError(res.error ?? 'Could not update game image.')
-        return
-      }
-      setLaunchError('')
-      await loadLibrary(gameId)
-    },
-    [loadLibrary]
-  )
-
   const saveGameNotes = useCallback(
     async (gameId: string, notes: string) => {
       if (!window.api) return
@@ -850,10 +984,17 @@ function App(): React.JSX.Element {
   }, [openGamesFile, loadLibrary])
 
   const handleConfirm = useCallback(() => {
-    const { activeModal: modal, statusOk, games: list } = latest.current
+    const { activeModal: modal, activePage: page, statusOk, games: list } = latest.current
     if (modal !== 'none') {
       const active = document.activeElement as HTMLElement | null
       if (active && active.closest('.modal-backdrop')) {
+        active.click()
+      }
+      return
+    }
+    if (page !== 'home') {
+      const active = document.activeElement as HTMLElement | null
+      if (active && active.closest('main')) {
         active.click()
       }
       return
@@ -918,16 +1059,37 @@ function App(): React.JSX.Element {
         e.preventDefault()
         setSearchOpen(true)
         setTimeout(() => searchInputRef.current?.focus(), 0)
+      } else if (e.key === '[') {
+        if (latest.current.activeModal === 'none') {
+          e.preventDefault()
+          cyclePage(-1)
+        }
+      } else if (e.key === ']') {
+        if (latest.current.activeModal === 'none') {
+          e.preventDefault()
+          cyclePage(1)
+        }
       } else if (e.key === 'ArrowRight') {
         e.preventDefault()
-        move(1)
+        if (latest.current.activeModal === 'none' && latest.current.activePage !== 'home') {
+          movePageFocus(1)
+        } else {
+          move(1)
+        }
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault()
-        move(-1)
+        if (latest.current.activeModal === 'none' && latest.current.activePage !== 'home') {
+          movePageFocus(-1)
+        } else {
+          move(-1)
+        }
       } else if (e.key === 'ArrowDown') {
         if (latest.current.activeModal !== 'none') {
           e.preventDefault()
           moveModalFocus(1)
+        } else if (latest.current.activePage !== 'home') {
+          e.preventDefault()
+          movePageFocus(1)
         } else if (latest.current.layout === 'grid') {
           e.preventDefault()
           move(getGridColumns())
@@ -936,6 +1098,9 @@ function App(): React.JSX.Element {
         if (latest.current.activeModal !== 'none') {
           e.preventDefault()
           moveModalFocus(-1)
+        } else if (latest.current.activePage !== 'home') {
+          e.preventDefault()
+          movePageFocus(-1)
         } else if (latest.current.layout === 'grid') {
           e.preventDefault()
           move(-getGridColumns())
@@ -943,12 +1108,14 @@ function App(): React.JSX.Element {
       } else if (e.key === 'q' || e.key === 'Q') {
         if (latest.current.activeModal === 'none') {
           e.preventDefault()
-          cycleFilter(-1)
+          if (latest.current.activePage === 'home') cycleFilter(-1)
+          else cyclePage(-1)
         }
       } else if (e.key === 'e' || e.key === 'E') {
         if (latest.current.activeModal === 'none') {
           e.preventDefault()
-          cycleFilter(1)
+          if (latest.current.activePage === 'home') cycleFilter(1)
+          else cyclePage(1)
         }
       } else if (e.key === 'Enter') {
         const activeTag = document.activeElement?.tagName
@@ -974,6 +1141,7 @@ function App(): React.JSX.Element {
     move,
     getGridColumns,
     cycleFilter,
+    cyclePage,
     handleConfirm,
     handleBack,
     toggleOptions,
@@ -1006,6 +1174,11 @@ function App(): React.JSX.Element {
             moveModalFocus(up || left ? -1 : 1)
             lastMove = now
           }
+        } else if (latest.current.activePage !== 'home') {
+          if ((up || down || left || right) && now - lastMove > 180) {
+            movePageFocus(up || left ? -1 : 1)
+            lastMove = now
+          }
         } else if ((left || right) && now - lastMove > 180) {
           move(left ? -1 : 1)
           lastMove = now
@@ -1015,11 +1188,17 @@ function App(): React.JSX.Element {
         }
 
         const lb = pad.buttons[4]?.pressed ?? false
-        if (lb && !lbWasDown && latest.current.activeModal === 'none') cycleFilter(-1)
+        if (lb && !lbWasDown && latest.current.activeModal === 'none') {
+          if (latest.current.activePage === 'home') cycleFilter(-1)
+          else cyclePage(-1)
+        }
         lbWasDown = lb
 
         const rb = pad.buttons[5]?.pressed ?? false
-        if (rb && !rbWasDown && latest.current.activeModal === 'none') cycleFilter(1)
+        if (rb && !rbWasDown && latest.current.activeModal === 'none') {
+          if (latest.current.activePage === 'home') cycleFilter(1)
+          else cyclePage(1)
+        }
         rbWasDown = rb
 
         const a = pad.buttons[0]?.pressed ?? false
@@ -1039,7 +1218,7 @@ function App(): React.JSX.Element {
 
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [move, getGridColumns, cycleFilter, handleConfirm, handleBack, toggleOptions])
+  }, [move, getGridColumns, cycleFilter, cyclePage, handleConfirm, handleBack, toggleOptions])
 
   const game = visibleGames[clampedIndex]
   const backdropArt = game?.hero ?? game?.cover
@@ -1161,6 +1340,28 @@ function App(): React.JSX.Element {
             <span className="art-progress-pill" title="Downloading SteamGridDB artwork">
               Art {artProgress.done}/{artProgress.total}
             </span>
+          )}
+
+          {watchedCandidates.length > 0 && (
+            <button
+              type="button"
+              className="new-games-pill"
+              onClick={() => {
+                void (async () => {
+                  if (!window.api) return
+                  const toAdd = [...watchedCandidates]
+                  setWatchedCandidates([])
+                  for (const c of toAdd) {
+                    await window.api.addGame({ name: c.name, exe: c.exe, uri: c.uri })
+                  }
+                  await loadLibrary()
+                  setActivePage('library')
+                })()
+              }}
+              title="Click to import games found in your watched folders"
+            >
+              +{watchedCandidates.length} new
+            </button>
           )}
 
           {updateNotice &&
@@ -1320,6 +1521,7 @@ function App(): React.JSX.Element {
           onSelectGame={openGameHub}
           onProfileUpdated={(next) => setPlayerProfile(next)}
           onRefreshAchievements={refreshAchievements}
+          onReloadLibrary={() => loadLibrary()}
         />
       ) : activePage === 'hub' && game ? (
         <GameHubView
@@ -1327,14 +1529,17 @@ function App(): React.JSX.Element {
           game={game}
           playRecord={gamePlayRecord}
           stats={gameStats}
+          liveSessionLabel={formatElapsedSession(gamePlayRecord?.sessionStart, nowMs)}
           isFavorite={isFavorite}
           launching={launching}
           fetchingArt={fetchingArt}
           saveBusy={saveBusy}
           onBack={() => setActivePage('home')}
           onLaunch={() => launch()}
+          onStopGame={() => stopGameById(game.id)}
           onToggleFavorite={() => toggleFavorite(game.id)}
           onFetchArt={() => fetchSelectedArt()}
+          onOpenArtworkPicker={() => setActiveModal('artwork')}
           onRevealGame={() => revealSelectedGame()}
           onEditGame={() => setActiveModal('edit')}
           onRelocateExe={() => relocateGameExe(game.id)}
@@ -1356,6 +1561,7 @@ function App(): React.JSX.Element {
           onFetchMissingArt={async () => {
             if (window.api) await window.api.fetchArtAll()
           }}
+          onLibraryChanged={() => loadLibrary()}
         />
       ) : activePage === 'library' ? (
         <main className="library-stage" aria-label="Full game library">
@@ -1412,6 +1618,71 @@ function App(): React.JSX.Element {
                 <option value="recent">Sort: Recently played</option>
               </select>
             </div>
+          </div>
+
+          <div className="collection-bar">
+            <button
+              type="button"
+              className={`seg-btn ${activeCollection === 'all' ? 'active' : ''}`}
+              onClick={() => setActiveCollection('all')}
+            >
+              All collections
+            </button>
+            {collections.map((col) => (
+              <div key={col.id} className="collection-chip-wrap">
+                <button
+                  type="button"
+                  className={`seg-btn ${activeCollection === col.id ? 'active' : ''}`}
+                  onClick={() => setActiveCollection(col.id)}
+                >
+                  {col.name} ({col.gameIds.length})
+                </button>
+                <button
+                  type="button"
+                  className="collection-del-btn"
+                  aria-label={`Delete collection ${col.name}`}
+                  onClick={() => deleteCollection(col.id)}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            {creatingCollection ? (
+              <form
+                className="collection-new-form"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  handleCreateCollection()
+                }}
+              >
+                <input
+                  type="text"
+                  className="search-input"
+                  value={newCollectionName}
+                  onChange={(e) => setNewCollectionName(e.target.value)}
+                  placeholder="Collection name..."
+                  maxLength={32}
+                  autoFocus
+                />
+                <button type="submit" className="btn btn-primary btn-sm">
+                  Add
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setCreatingCollection(false)
+                    setNewCollectionName('')
+                  }}
+                >
+                  Cancel
+                </button>
+              </form>
+            ) : (
+              <button type="button" className="seg-btn" onClick={() => setCreatingCollection(true)}>
+                + New collection
+              </button>
+            )}
           </div>
 
           {libraryGames.length === 0 ? (
@@ -1509,6 +1780,26 @@ function App(): React.JSX.Element {
                         </button>
                       )}
                       {favorites.includes(g.id) && <span className="tag-chip">Fav</span>}
+                      {collections.length > 0 && (
+                        <select
+                          className="library-select collection-card-select"
+                          aria-label={`Add ${g.name} to collection`}
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value) toggleGameInCollection(e.target.value, g.id)
+                          }}
+                        >
+                          <option value="">+ Collection</option>
+                          {collections.map((col) => {
+                            const member = col.gameIds.includes(g.id)
+                            return (
+                              <option key={col.id} value={col.id}>
+                                {member ? `✓ ${col.name}` : col.name}
+                              </option>
+                            )
+                          })}
+                        </select>
+                      )}
                     </div>
                   </article>
                 )
@@ -1886,7 +2177,7 @@ function App(): React.JSX.Element {
                 {gamePlayRecord?.sessionStart && (
                   <span className="running-pill">
                     <span className="running-dot" />
-                    Running
+                    {formatElapsedSession(gamePlayRecord.sessionStart, nowMs)}
                   </span>
                 )}
                 {game?.missingTarget && (
@@ -1912,7 +2203,19 @@ function App(): React.JSX.Element {
                   </button>
                 )}
               </div>
-              <h1 className="hero-title">{game?.name}</h1>
+              {game?.logo ? (
+                <>
+                  <img
+                    src={game.logo}
+                    alt={game.name}
+                    className="hero-logo-img"
+                    draggable={false}
+                  />
+                  <h1 className="sr-only">{game.name}</h1>
+                </>
+              ) : (
+                <h1 className="hero-title">{game?.name}</h1>
+              )}
 
               {launchError ? (
                 <div className="error-banner" role="alert">
@@ -1951,8 +2254,17 @@ function App(): React.JSX.Element {
                   onClick={() => void launch()}
                   disabled={launching}
                 >
-                  {launching ? 'Starting...' : 'Play'}
+                  {launching ? 'Starting...' : gamePlayRecord?.sessionStart ? 'Launch' : 'Play'}
                 </button>
+                {gamePlayRecord?.sessionStart && game && (
+                  <button
+                    type="button"
+                    className="stop-pill"
+                    onClick={() => void stopGameById(game.id)}
+                  >
+                    Stop
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -2027,10 +2339,10 @@ function App(): React.JSX.Element {
                 <button
                   type="button"
                   className="showcase-edit-btn"
-                  onClick={() => void pickGameArtwork(game.id)}
-                  title="Choose image from PC"
+                  onClick={() => setActiveModal('artwork')}
+                  title="Browse covers, heroes & logos or pick an image from PC"
                 >
-                  {backdropArt ? 'Change image' : 'Add image'}
+                  {backdropArt ? 'Change art' : 'Choose art'}
                 </button>
               </aside>
             )}
@@ -2154,9 +2466,34 @@ function App(): React.JSX.Element {
                 onClick={() => void fetchSelectedArt()}
                 disabled={fetchingArt}
               >
-                <span>{fetchingArt ? 'Fetching artwork...' : 'Fetch cover & hero art'}</span>
+                <span>{fetchingArt ? 'Fetching artwork...' : 'Auto-fetch cover, hero & logo'}</span>
                 <span className="option-hint">SteamGridDB</span>
               </button>
+
+              <button
+                type="button"
+                className="option-row-btn"
+                onClick={() => setActiveModal('artwork')}
+              >
+                <span>Browse &amp; choose artwork</span>
+                <span className="option-hint">Cover, hero &amp; logo</span>
+              </button>
+
+              {gamePlayRecord?.sessionStart && (
+                <button
+                  type="button"
+                  className="option-row-btn danger"
+                  onClick={() => {
+                    void stopGameById(game.id)
+                    closeModal()
+                  }}
+                >
+                  <span>Stop running game</span>
+                  <span className="option-hint">
+                    {formatElapsedSession(gamePlayRecord.sessionStart, nowMs)}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -2282,6 +2619,15 @@ function App(): React.JSX.Element {
             }
             await loadLibrary()
           }}
+        />
+      )}
+
+      {/* Artwork & Logo Browser Modal */}
+      {activeModal === 'artwork' && game && (
+        <ArtworkPickerModal
+          game={game}
+          onClose={closeModal}
+          onUpdated={(gameId) => loadLibrary(gameId)}
         />
       )}
 
